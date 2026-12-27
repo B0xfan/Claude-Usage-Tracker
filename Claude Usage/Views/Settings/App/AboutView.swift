@@ -74,6 +74,10 @@ struct AboutView: View {
                         .font(DesignTokens.Typography.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
+                    Text("Pixel pets and island ideas from Skylight (github.com/COPPSARY/skylight). Copyright (c) 2026 The Skylight authors, MIT license.")
+                        .font(DesignTokens.Typography.caption)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, DesignTokens.Spacing.medium)

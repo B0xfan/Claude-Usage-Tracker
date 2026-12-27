@@ -39,6 +39,10 @@ struct TopShelfSettingsView: View {
                 }
             }
             IslandSettings(model: model)
+            IslandPageSettings(model: model)
+            FocusSettings(focus: model.focus)
+            PetSettings(pet: model.pet)
+            AddOnSettings(addOns: model.addOns)
             Section("Opening") {
                 Picker("Open the shelf by", selection: $model.openMode) {
                     ForEach(ShelfModel.OpenMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -146,6 +150,124 @@ struct IslandSettings: View {
         panel.allowedContentTypes = [.image]
         panel.message = "Choose a picture for the island"
         if panel.runModal() == .OK, let url = panel.url { model.setPicture(from: url) }
+    }
+}
+
+/// Which pages the island offers, and what calls, Bluetooth devices and memory show on it.
+struct IslandPageSettings: View {
+    @Bindable var model: ShelfModel
+    var body: some View {
+        Section {
+            Toggle("Focus", isOn: $model.showFocus).toggleStyle(.switch)
+            Toggle("Memory", isOn: $model.showMemory).toggleStyle(.switch)
+            Toggle(isOn: $model.showAddOns) {
+                Text("Add-ons")
+                Text("Shows once at least one add-on is on.")
+            }
+            .toggleStyle(.switch)
+        } header: {
+            Text("Pages on the island")
+        }
+        Section("Calls and devices") {
+            Toggle(isOn: $model.callsOn) {
+                Text("Calls")
+                Text("While an app uses your microphone: the time on the island, and a page to mute. Mute turns off the Mac's microphone itself, so the calling app may still show you as unmuted. It comes back on when the call ends.")
+            }
+            .toggleStyle(.switch)
+            Toggle(isOn: $model.deviceAlerts) {
+                Text("Earbud and Bluetooth alerts")
+                Text("When a device connects, with its battery if it says.")
+            }
+            .toggleStyle(.switch)
+            Picker(selection: $model.memorySign) {
+                ForEach(MemoryWatch.Chip.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            } label: {
+                Text("Memory sign")
+                Text("Low is what the Mac itself calls low, as in Activity Monitor.")
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
+struct FocusSettings: View {
+    @Bindable var focus: FocusTimer
+    var body: some View {
+        Section("Focus timer") {
+            Stepper("Work: \(Int(focus.workMinutes)) minutes", value: $focus.workMinutes, in: 5...90, step: 5)
+            Stepper("Break: \(Int(focus.breakMinutes)) minutes", value: $focus.breakMinutes, in: 1...30, step: 1)
+            Toggle(isOn: $focus.pauseMusic) {
+                Text("Pause music in breaks")
+                Text("It plays again when the break is over.")
+            }
+            .toggleStyle(.switch)
+        }
+    }
+}
+
+struct PetSettings: View {
+    @Bindable var pet: Pet
+    var body: some View {
+        Section("Pet") {
+            Picker(selection: $pet.animal) {
+                Text("None").tag(String?.none)
+                ForEach(PetArt.shared.animals, id: \.name) { Text($0.name).tag(String?.some($0.name)) }
+            } label: {
+                Text("Animal")
+                if let a = PetArt.shared.animal(pet.animal) { Text(a.about) }
+            }
+            if let animal = pet.animal {
+                LabeledContent("Name") {
+                    HStack(spacing: 10) {
+                        PetView(animal: animal, scene: "awake").frame(width: 40, height: 36)
+                        TextField("Name", text: $pet.name, prompt: Text(animal)).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 160)
+                    }
+                }
+                Toggle(isOn: $pet.popUps) {
+                    Text("Comes by to say hi")
+                    Text("Never in a call, a focus round or over a fullscreen app.")
+                }
+                .toggleStyle(.switch)
+                Picker("At most every", selection: $pet.popUpMinutes) {
+                    ForEach([15.0, 30, 45, 60, 90, 120], id: \.self) { Text("\(Int($0)) minutes").tag($0) }
+                }
+                .disabled(!pet.popUps)
+            }
+        }
+    }
+}
+
+/// Add-ons found in their folder. Each row shows the exact command before it is turned on.
+struct AddOnSettings: View {
+    let addOns: AddOns
+    var body: some View {
+        Section {
+            ForEach(addOns.list) { a in
+                Toggle(isOn: Binding(get: { addOns.isOn(a) }, set: { addOns.setOn(a, $0) })) {
+                    Text(a.name)
+                    if let c = a.command {
+                        Text("Runs \(AddOns.shown(c)) every \(Duration.seconds(a.interval).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide)))")
+                    } else {
+                        Text("Its plugin.json gives no command for the Mac")
+                    }
+                    if addOns.isOn(a), let problem = a.problem { Text(problem).foregroundStyle(.orange) }
+                }
+                .toggleStyle(.switch)
+                .disabled(a.command == nil)
+            }
+            LabeledContent(addOns.list.isEmpty ? "No add-ons yet" : "Add-ons folder") {
+                HStack(spacing: 8) {
+                    Button("Look again") { addOns.reload() }
+                    Button("Open folder") { addOns.openFolder() }
+                }
+            }
+        } header: {
+            Text("Add-ons")
+        } footer: {
+            Text("An add-on is a program and can do anything you can, so turn on only ones you trust. Skylight's plugins work here too. If an add-on's command changes, it is off again until you turn it on.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { addOns.reload() }
     }
 }
 
