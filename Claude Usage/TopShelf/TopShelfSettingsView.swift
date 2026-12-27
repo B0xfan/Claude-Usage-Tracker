@@ -198,7 +198,7 @@ struct FocusSettings: View {
             Stepper("Break: \(Int(focus.breakMinutes)) minutes", value: $focus.breakMinutes, in: 1...30, step: 1)
             Toggle(isOn: $focus.pauseMusic) {
                 Text("Pause music in breaks")
-                Text("It plays again when the break is over.")
+                Text("It plays again when the break is over, unless you are in a call.")
             }
             .toggleStyle(.switch)
         }
@@ -207,6 +207,7 @@ struct FocusSettings: View {
 
 struct PetSettings: View {
     @Bindable var pet: Pet
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Section("Pet") {
             Picker(selection: $pet.animal) {
@@ -219,7 +220,7 @@ struct PetSettings: View {
             if let animal = pet.animal {
                 LabeledContent("Name") {
                     HStack(spacing: 10) {
-                        PetView(animal: animal, scene: "awake").frame(width: 40, height: 36)
+                        PetView(animal: animal, scene: "awake", animate: !reduceMotion).frame(width: 40, height: 36)
                         TextField("Name", text: $pet.name, prompt: Text(animal)).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 160)
                     }
                 }

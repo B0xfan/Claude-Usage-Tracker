@@ -1,7 +1,6 @@
 // Pixel pets drawn by Skylight (github.com/COPPSARY/skylight, MIT licence, credited in About), exported frame by frame
 // from its own code as text and packed with raw deflate. Generated file: do not edit by hand.
 enum PetArtData {
-    static let rawSize = 1721205
     static let packed = """
 7J3beuO4se/v11PoATz5eNCBvBxn7bjTmSSzM8nq3XMn23K7x51uH/o068vDb56JAqoAUKIkHv7ijFsQSxRI/lAsFAqFnxfLOErj7WJ9c7NcbRfJ3eouvlnc3W3j7MO7u9tVulrcpttgvV7s7m42abzYppvlMt+X
 vxbRNkyiaHETJOvVKvsw3aZ3i/V1vI3Wi5tlkqzDxXWabm/X2b7kbhvk/wRJmv2zWm6S7J+b6OZukd7Ey2Veuk2Wt4u7YHsb7Rab7SqKg+KYWZWS6+sk+7313fU6+yc/2HWcfz3Nv5D9E+elu3V2sKyW15nIZne7

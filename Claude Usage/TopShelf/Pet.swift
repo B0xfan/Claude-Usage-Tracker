@@ -65,6 +65,7 @@ struct PetArt {
     }
 
     func animal(_ name: String?) -> Animal? { animals.first { $0.name == name } }
+    func steps(_ animal: String, _ scene: String) -> [Step]? { self.animal(animal).flatMap { $0.scenes[scene] ?? $0.scenes["awake"] } }
 
     /// The step showing `t` seconds into a scene; scenes begin again, except falling asleep, which ends lying still.
     static func step(_ steps: [Step], at t: Double, once: Bool = false) -> Step? {
@@ -128,8 +129,7 @@ final class Pet {
 
     /// True when it is time to pop up: the switch is on, enough minutes went by, and nothing important is on.
     func duePopUp(now: Date = Date(), quiet: Bool) -> Bool {
-        guard animal != nil, popUps, quiet, now.timeIntervalSince(lastPopUp) >= popUpMinutes * 60 else { return false }
-        return true
+        animal != nil && popUps && quiet && now.timeIntervalSince(lastPopUp) >= popUpMinutes * 60
     }
 
     /// Picks one of its games for the pop-up and returns how long it lasts.
@@ -152,28 +152,10 @@ struct PetView: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20, paused: !animate || resting)) { tl in
-            Canvas { g, size in
-                guard let a = PetArt.shared.animal(animal), let steps = a.scenes[scene] ?? a.scenes["awake"],
-                      let s = animate && !resting ? PetArt.step(steps, at: max(0, tl.date.timeIntervalSince(start)), once: scene == "asleep")
-                                                  : PetArt.still(steps, scene) else { return }
-                // the box that holds the pet and, in games, the toy's path
-                let withToys = steps.contains { $0.toy >= 0 }
-                let minX = withToys ? min(0, steps.filter { $0.toy >= 0 }.map(\.toyX).min() ?? 0) : 0
-                let minY = withToys ? min(0, steps.filter { $0.toy >= 0 }.map(\.toyY).min() ?? 0) : 0
-                let maxX = withToys ? max(PetArt.columns, (steps.filter { $0.toy >= 0 }.map(\.toyX).max() ?? 0) + PetArt.toySide) : PetArt.columns
-                let maxY = withToys ? max(PetArt.rows, (steps.filter { $0.toy >= 0 }.map(\.toyY).max() ?? 0) + PetArt.toySide) : PetArt.rows
-                let k = min(size.width / CGFloat(maxX - minX), size.height / CGFloat(maxY - minY))
-                let ox = (size.width - k * CGFloat(maxX - minX)) / 2 - CGFloat(minX) * k
-                let oy = (size.height - k * CGFloat(maxY - minY)) / 2 - CGFloat(minY) * k
-                func draw(_ cells: [UInt8], columns: Int, at x0: Int, _ y0: Int) {
-                    let pal = PetArt.shared.palette
-                    for (i, c) in cells.enumerated() where c > 0 && Int(c) <= pal.count {
-                        let r = CGRect(x: ox + CGFloat(x0 + i % columns) * k, y: oy + CGFloat(y0 + i / columns) * k, width: k + 0.3, height: k + 0.3)
-                        g.fill(Path(r), with: .color(pal[Int(c) - 1]))
-                    }
-                }
-                if a.frames.indices.contains(s.frame) { draw(a.frames[s.frame], columns: PetArt.columns, at: 0, 0) }
-                if s.toy >= 0, a.toys.indices.contains(s.toy) { draw(a.toys[s.toy], columns: PetArt.columns, at: s.toyX, s.toyY) }
+            if let steps = PetArt.shared.steps(animal, scene),
+               let s = animate && !resting ? PetArt.step(steps, at: max(0, tl.date.timeIntervalSince(start)), once: scene == "asleep")
+                                           : PetArt.still(steps, scene) {
+                PetDrawing(animal: animal, scene: scene, step: s)
             }
         }
         .task(id: scene) {
@@ -183,5 +165,35 @@ struct PetView: View {
             if !Task.isCancelled { resting = true }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// One step of a scene. Its own view, so nothing is drawn again until the step changes.
+private struct PetDrawing: View, Equatable {
+    let animal: String
+    let scene: String
+    let step: PetArt.Step
+
+    var body: some View {
+        Canvas { g, size in
+            guard let a = PetArt.shared.animal(animal), let steps = PetArt.shared.steps(animal, scene) else { return }
+            // the box that holds the pet and, in games, the toy's path
+            let toys = steps.filter { $0.toy >= 0 }
+            let minX = min(0, toys.map(\.toyX).min() ?? 0), minY = min(0, toys.map(\.toyY).min() ?? 0)
+            let maxX = max(PetArt.columns, (toys.map(\.toyX).max() ?? 0) + PetArt.toySide)
+            let maxY = max(PetArt.rows, (toys.map(\.toyY).max() ?? 0) + PetArt.toySide)
+            let k = min(size.width / CGFloat(maxX - minX), size.height / CGFloat(maxY - minY))
+            let ox = (size.width - k * CGFloat(maxX - minX)) / 2 - CGFloat(minX) * k
+            let oy = (size.height - k * CGFloat(maxY - minY)) / 2 - CGFloat(minY) * k
+            func draw(_ cells: [UInt8], columns: Int, at x0: Int, _ y0: Int) {
+                let pal = PetArt.shared.palette
+                for (i, c) in cells.enumerated() where c > 0 && Int(c) <= pal.count {
+                    let r = CGRect(x: ox + CGFloat(x0 + i % columns) * k, y: oy + CGFloat(y0 + i / columns) * k, width: k + 0.3, height: k + 0.3)
+                    g.fill(Path(r), with: .color(pal[Int(c) - 1]))
+                }
+            }
+            if a.frames.indices.contains(step.frame) { draw(a.frames[step.frame], columns: PetArt.columns, at: 0, 0) }
+            if step.toy >= 0, a.toys.indices.contains(step.toy) { draw(a.toys[step.toy], columns: PetArt.columns, at: step.toyX, step.toyY) }
+        }
     }
 }
