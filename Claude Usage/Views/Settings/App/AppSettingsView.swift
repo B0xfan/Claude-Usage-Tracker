@@ -56,7 +56,7 @@ struct AppSettingsContent: View {
                     subtitle: "section.app_settings_desc".localized
                 )
             }
-            SettingsSectionCard(title: launchAtLoginTitle, subtitle: launchAtLoginDescription) {
+            SettingsSectionCard(title: "Startup") {
                 SettingToggle(
                     title: launchAtLoginTitle,
                     description: launchAtLoginDescription,
