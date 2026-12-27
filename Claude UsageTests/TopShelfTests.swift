@@ -161,6 +161,27 @@ extension SelfTest {
         check("music: a helper error marks controls unavailable", !m.available)
         check("music: without the helper files the service says unavailable",
               !NowPlaying(resources: URL(fileURLWithPath: "/nonexistent")).available)
+
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        m.apply(["title": "Song", "playing": true, "duration": 200.0, "elapsed": 50.0, "at": at.timeIntervalSince1970, "rate": 1.0])
+        check("music: position runs on from the report while playing", m.position(at: at.addingTimeInterval(10)) == 60)
+        check("music: position never passes the song's end", m.position(at: at.addingTimeInterval(500)) == 200)
+        m.apply(["title": "Song", "playing": false, "duration": 200.0, "elapsed": 50.0, "at": at.timeIntervalSince1970, "rate": 0.0])
+        check("music: position stands still while paused", m.position(at: at.addingTimeInterval(10)) == 50)
+        m.seek(to: 500)
+        check("music: a jump past the end stops at the end", m.elapsed == 200)
+        m.apply(["title": "Song", "playing": true])
+        check("music: a player with no length reports no position", m.position() == nil && m.duration == nil)
+
+        let lrc = "[ar: Someone]\n[00:01.50] first line\n[00:04.00][01:00.00] chorus\n[00:07.25]\n"
+        let lines = Lyrics.parse(lrc: lrc)
+        check("lyrics: timed lines are read in time order, a repeated line at each of its times",
+              lines.map(\.time) == [1.5, 4, 7.25, 60] && lines.map(\.text) == ["first line", "chorus", "", "chorus"])
+        check("lyrics: the line being sung is lit, none before the first", Lyrics.current(lines, at: 0.5) == nil && Lyrics.current(lines, at: 5) == 1)
+        check("lyrics: a reply with only plain lyrics gives no lines",
+              Lyrics.parse(json: Data(#"{"plainLyrics":"words","syncedLyrics":null}"#.utf8)).isEmpty)
+        let url = Lyrics.url(title: "Harbor Lights", artist: "The Tidewater", album: nil, duration: 201.6)?.absoluteString ?? ""
+        check("lyrics: the lookup asks by song, artist and whole seconds", url.contains("track_name=Harbor%20Lights") && url.contains("duration=202"))
     }
 
     static func calendarWeatherTests() {

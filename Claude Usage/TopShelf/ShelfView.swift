@@ -9,6 +9,10 @@ enum Look {
     static let green = Color(red: 0x30 / 255, green: 0xd1 / 255, blue: 0x58 / 255)
     static let orange = Color(red: 246 / 255, green: 93 / 255, blue: 46 / 255)
     static let blue = Color(red: 36 / 255, green: 169 / 255, blue: 1)
+    /// Skylight's warm music bars and question colour (#ff9f43).
+    static let amber = Color(red: 1, green: 0x9f / 255, blue: 0x43 / 255)
+    /// Skylight's "passed" green (#34c759).
+    static let passGreen = Color(red: 0x34 / 255, green: 0xc7 / 255, blue: 0x59 / 255)
     static let button = Color(white: 25 / 255)
     static let title = Font.system(size: 13, weight: .semibold)
     static let small = Font.system(size: 11)
@@ -46,13 +50,12 @@ struct ShelfView: View {
 
     var body: some View {
         let size = model.isOpen ? model.openSize : model.collapsedSize
-        let closedFlare = model.hasBanners ? ShelfModel.flare : 0
         ZStack(alignment: .top) {
-            if model.isOpen { openContent } else { closedContent }
+            if model.isOpen { openContent } else if model.style == .floating { floatingPill } else { closedContent }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .background(Color.black)
-        .clipShape(ShelfNotchShape(flare: model.isOpen ? 0 : closedFlare, radius: model.isOpen ? 25 : (model.hasBanners ? 13 : 10)))
+        .background { fill }
+        .clipShape(shape)
         .foregroundStyle(.white)
         // Files dragged onto the notch open the Files page and stay on the shelf.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
@@ -63,6 +66,57 @@ struct ShelfView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: model.isOpen)
         .environment(\.colorScheme, .dark)
+    }
+
+    private var shape: AnyShape {
+        if model.style == .floating {
+            return AnyShape(RoundedRectangle(cornerRadius: model.isOpen ? 30 : model.collapsedSize.height / 2, style: .continuous))
+        }
+        let closedFlare = model.hasBanners ? ShelfModel.flare : 0
+        return AnyShape(ShelfNotchShape(flare: model.isOpen ? 0 : closedFlare, radius: model.isOpen ? 25 : (model.hasBanners ? 13 : 10)))
+    }
+
+    /// The island's look. A closed notch stays plain black so it melts into the camera housing.
+    @ViewBuilder private var fill: some View {
+        if !model.isOpen && model.style == .notch { Color.black } else {
+            switch model.theme {
+            case .black: Color.black
+            case .glass: ZStack { GlassBackground(); Color.black.opacity(0.25) }
+            case .navy: Color(red: 0x0d / 255, green: 0x18 / 255, blue: 0x38 / 255)
+            case .plum: Color(red: 0x2d / 255, green: 0x0f / 255, blue: 0x3a / 255)
+            case .brown: Color(red: 0x3b / 255, green: 0x15 / 255, blue: 0x0c / 255)
+            case .picture:
+                if let p = model.picture {
+                    ZStack { Image(nsImage: p).resizable().aspectRatio(contentMode: .fill); Color.black.opacity(0.4) }
+                } else { Color.black }
+            }
+        }
+    }
+
+    /// Floating style, closed: a pill below the menu bar with the song or Claude's state, as in Skylight.
+    private var floatingPill: some View {
+        HStack(spacing: 9) {
+            if let state = model.agents.activeState {
+                Starburst(mode: state == .working && !reduceMotion ? .animated : .lit).frame(width: 24, height: 24)
+                Text("Claude").font(.system(size: 13, weight: .semibold)).foregroundStyle(Look.amber)
+                Text(state == .attention ? "needs you" : "working").font(.system(size: 13)).foregroundStyle(Look.dim)
+                Spacer(minLength: 4)
+                Text("\(model.agents.activeCount)").font(.system(size: 12, weight: .bold)).foregroundStyle(Look.orange)
+            } else if model.showsMusic {
+                Artwork(image: model.music.artwork, size: 24)
+                Text(model.music.title ?? "").font(.system(size: 13, weight: .semibold)).lineLimit(1).layoutPriority(1)
+                Text(model.music.artist ?? "").font(.system(size: 13)).foregroundStyle(Look.dim).lineLimit(1)
+                Spacer(minLength: 4)
+                PlayingBars(animate: !reduceMotion, color: Look.amber)
+            }
+        }
+        .padding(.horizontal, model.hasBanners ? 8 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if model.openMode != .hover { model.open(model.agents.activeState == .attention ? .agents : .tray) }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: closed
@@ -111,21 +165,24 @@ struct ShelfView: View {
 
     // MARK: open
 
+    /// The page on top, the page buttons and Settings along the bottom (Skylight's layout).
     private var openContent: some View {
         VStack(spacing: 0) {
+            page.padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).frame(height: model.pageHeight, alignment: .top)
+                .padding(.top, model.topInset)
             HStack(spacing: 4) {
                 ForEach(Page.allCases, id: \.self) { p in
                     RoundButton(symbol: p.symbol, label: p.rawValue, selected: model.page == p) { model.page = p }
                 }
-                Color.clear.contentShape(Rectangle()).onTapGesture { model.close() }   // the strip around the notch closes the shelf
+                Color.clear.contentShape(Rectangle()).onTapGesture { model.close() }   // the empty part of the bar closes the shelf
                 if model.page == .clipboard { search.frame(width: 150) }
                 RoundButton(symbol: "gearshape.fill", label: "Settings", selected: false) { model.openSettings?() }
             }
-            .frame(height: 30)
-            .padding(.horizontal, 10)
-            .padding(.top, 10.5)
-            page.padding(.horizontal, 10).padding(.top, 15.5).padding(.bottom, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(height: ShelfModel.barHeight)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
         }
     }
 
@@ -160,6 +217,7 @@ struct ShelfView: View {
     @ViewBuilder private var page: some View {
         switch model.page {
         case .tray: TrayPage(model: model)
+        case .calendar: CalendarPage(model: model)
         case .files: FilesPage(model: model)
         case .clipboard: ClipboardPage(model: model)
         case .agents: AgentsPage(model: model)
@@ -170,12 +228,23 @@ struct ShelfView: View {
 extension Page {
     var symbol: String {
         switch self {
-        case .tray: "square.grid.2x2.fill"
+        case .tray: "music.note"
+        case .calendar: "calendar"
         case .files: "folder.fill"
         case .clipboard: "doc.on.doc.fill"
         case .agents: "sparkle"
         }
     }
+}
+
+/// The desktop showing through, blurred (the "Glass" look).
+struct GlassBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
 /// A round 30 pt button: blue when it is the page shown.
@@ -271,11 +340,12 @@ struct Starburst: View {
 /// Three bars that bounce while music plays (still when Reduce Motion is on).
 struct PlayingBars: View {
     let animate: Bool
+    var color = Color.white.opacity(0.85)
     @State private var up = false
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(0..<3) { i in
-                RoundedRectangle(cornerRadius: 1).fill(Color.white.opacity(0.85))
+                RoundedRectangle(cornerRadius: 1).fill(color)
                     .frame(width: 2, height: up || !animate ? 12 : 4)
                     .animation(animate ? .easeInOut(duration: 0.8).repeatForever().delay(Double(i) * 0.2) : nil, value: up)
             }

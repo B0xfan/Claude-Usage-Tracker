@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum Page: String, CaseIterable { case tray = "Tray", files = "Files", clipboard = "Clipboard", agents = "Agents" }
+enum Page: String, CaseIterable { case tray = "Music", calendar = "Calendar", files = "Files", clipboard = "Clipboard", agents = "Claude chats" }
 
 @Observable
 final class ShelfModel {
@@ -66,8 +66,32 @@ final class ShelfModel {
     var keepClipsMax: Int = TopShelfDefaults.store.object(forKey: "keepClipsMax") as? Int ?? 200 {
         didSet { TopShelfDefaults.store.set(keepClipsMax, forKey: "keepClipsMax"); clipboard.maxClips = keepClipsMax; clipboard.prune() }
     }
+    /// Notch: the island grows out of the camera notch. Floating: a pill just below the menu bar.
+    enum Style: String, CaseIterable { case notch = "Notch", floating = "Floating" }
+    var style: Style = Style(rawValue: TopShelfDefaults.store.string(forKey: "islandStyle") ?? "") ?? .notch {
+        didSet { TopShelfDefaults.store.set(style.rawValue, forKey: "islandStyle") }
+    }
+    /// What the open island is filled with. The closed notch stays black so it blends with the camera.
+    enum Theme: String, CaseIterable { case black = "Black", glass = "Glass", navy = "Navy", plum = "Plum", brown = "Brown", picture = "Picture" }
+    var theme: Theme = Theme(rawValue: TopShelfDefaults.store.string(forKey: "islandLook") ?? "") ?? .black {
+        didSet { TopShelfDefaults.store.set(theme.rawValue, forKey: "islandLook") }
+    }
+    /// The "Picture" look, copied into the app's own folder so it stays when the original moves.
+    var picture: NSImage? = supportFolder().flatMap { NSImage(contentsOf: $0.appendingPathComponent(ShelfModel.pictureName)) }
+    static let pictureName = "island-picture.png"
+    func setPicture(from url: URL) {
+        guard let img = NSImage(contentsOf: url), let tiff = img.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+              let dest = supportFolder()?.appendingPathComponent(Self.pictureName), (try? png.write(to: dest)) != nil else { return }
+        picture = img; theme = .picture
+    }
+    /// Floating style only: fade the pill out while a window sits under it; pointing at the top middle brings it back.
+    var hideWhenCovered: Bool = TopShelfDefaults.store.object(forKey: "hideWhenCovered") as? Bool ?? false {
+        didSet { TopShelfDefaults.store.set(hideWhenCovered, forKey: "hideWhenCovered") }
+    }
     var geometry = ShelfNotchGeometry(screenWidth: 1512, leftWidth: 662, rightWidth: 662, topInset: 32, menuBarHeight: 32)
     let music: NowPlaying
+    let sound: SoundOutput
     let calendar: CalendarService
     let weather: WeatherService
     let files: FilesTray
@@ -78,6 +102,7 @@ final class ShelfModel {
     /// `live` starts the system services; the self-test and pictures use a quiet model.
     init(live: Bool = false, folder: URL? = nil) {
         music = NowPlaying(resources: live ? Bundle.main.resourceURL : nil)
+        sound = SoundOutput(live: live)
         calendar = CalendarService(live: live)
         weather = WeatherService(live: live)
         let dir = live ? supportFolder() : folder   // pictures tests pass a throwaway folder so copied pictures can be stored
@@ -154,9 +179,21 @@ final class ShelfModel {
     static let side: CGFloat = 37.5
     static let flare: CGFloat = 4.5
     var collapsedSize: CGSize {
-        CGSize(width: geometry.notchWidth + (hasBanners ? 2 * (Self.side + Self.flare) : 0), height: geometry.notchHeight)
+        if style == .floating { return CGSize(width: hasBanners ? 300 : 150, height: hasBanners ? 36 : 26) }
+        return CGSize(width: geometry.notchWidth + (hasBanners ? 2 * (Self.side + Self.flare) : 0), height: geometry.notchHeight)
     }
-    var openSize: CGSize { CGSize(width: 611, height: 174) }
+    /// Room above the page: below the camera in the notch style, a margin when floating.
+    var topInset: CGFloat { style == .notch ? geometry.notchHeight + 8 : 18 }
+    /// Each page is as tall as it needs; the player and a question for John need more than the old 106 pt cards.
+    var pageHeight: CGFloat {
+        switch page {
+        case .tray: 172
+        case .agents where agents.question != nil: 250
+        default: 106
+        }
+    }
+    static let barHeight: CGFloat = 30
+    var openSize: CGSize { CGSize(width: 611, height: topInset + pageHeight + 12 + Self.barHeight + 12) }
 }
 
 /// Where the notch is. Screens without a notch get a capsule of the same job at the top center.
@@ -257,7 +294,13 @@ final class ShelfController {
             self?.model.close(); return nil
         }) { monitors.append(m) }
 
-        observe({ _ = model.isOpen; _ = model.collapsedSize; _ = model.page }) { [weak self] in self?.layout() }
+        observe({ _ = model.isOpen; _ = model.collapsedSize; _ = model.openSize }) { [weak self] in self?.layout() }
+        observe({ _ = model.style; _ = model.hideWhenCovered }) { [weak self] in self?.updateCovered() }
+        // while the floating pill is hidden it hears no pointer, so watch for the pointer reaching the top middle
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] _ in self?.pointerMovedAnywhere() }) {
+            monitors.append(m)
+        }
+        coverTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateCovered() }
         place()
         updateFullscreen()
     }
@@ -269,17 +312,26 @@ final class ShelfController {
         layout()
     }
 
+    /// Where the island hangs from: the top of the screen for the notch, just under the menu bar when floating.
+    private var islandTop: CGFloat {
+        guard let s = screen else { return 0 }
+        return model.style == .floating ? s.frame.maxY - (s.frame.maxY - s.visibleFrame.maxY) - 6 : s.frame.maxY
+    }
+
     private func layout() {
         guard let s = screen else { return }
+        let top = islandTop
         func frame(_ size: CGSize) -> NSRect {
-            NSRect(x: s.frame.midX - size.width / 2, y: s.frame.maxY - size.height, width: size.width, height: size.height)
+            NSRect(x: s.frame.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
         }
+        panel.hasShadow = model.style == .floating
         if model.isOpen {
             wasOpen = true
             panel.setFrame(frame(model.openSize), display: true)
             if model.page == .clipboard && !model.openedByHover { panel.makeKey() }   // search takes typing right away
         } else {
             if wasOpen { hover.closed(pointerInNotch: notchRect.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation)) }
+            revealed = false
             wasOpen = false
             if panel.isKeyWindow { panel.orderOut(nil) }   // hand typing back to the app John was in
             // shrink the window after the closing animation, unless it was reopened meanwhile
@@ -291,14 +343,58 @@ final class ShelfController {
         if !isFullscreen { panel.orderFrontRegardless() }
     }
 
+    /// The spot that opens the shelf on hover: the camera notch, or the floating pill.
     private var notchRect: NSRect {
         guard let s = screen else { return .zero }
+        if model.style == .floating {
+            let c = model.collapsedSize
+            return NSRect(x: s.frame.midX - c.width / 2, y: islandTop - c.height, width: c.width, height: c.height)
+        }
         let g = model.geometry
         return NSRect(x: s.frame.midX - g.notchWidth / 2, y: s.frame.maxY - g.notchHeight, width: g.notchWidth, height: g.notchHeight)
     }
 
+    // MARK: hide while covered (floating style)
+
+    private var coverTimer: Timer?
+    private var hiddenByCover = false
+    /// Brought back by pointing at it: stays until the shelf next closes.
+    private var revealed = false
+
+    private func updateCovered() {
+        let hide = model.style == .floating && model.hideWhenCovered && !model.isOpen && !revealed && !isFullscreen
+            && Self.windowUnder(notchRect, screenTop: NSScreen.screens.first?.frame.maxY ?? 0)
+        guard hide != hiddenByCover else { return }
+        hiddenByCover = hide
+        panel.ignoresMouseEvents = hide   // clicks go to the window underneath
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.25; panel.animator().alphaValue = hide ? 0 : 1 }
+    }
+
+    private func pointerMovedAnywhere() {
+        guard hiddenByCover, notchRect.insetBy(dx: -20, dy: -6).contains(NSEvent.mouseLocation) else { return }
+        revealed = true
+        updateCovered()
+        hover.moved(inNotch: true)
+    }
+
+    /// True when another app's normal window overlaps `rect` (screen points). Window bounds need no Screen Recording permission.
+    static func windowUnder(_ rect: NSRect, screenTop: CGFloat) -> Bool {
+        // window bounds count down from the top of the main screen
+        let r = CGRect(x: rect.minX, y: screenTop - rect.maxY, width: rect.width, height: rect.height)
+        let me = Int(ProcessInfo.processInfo.processIdentifier)
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? Int) != me,
+                  let d = w[kCGWindowBounds as String], let b = CGRect(dictionaryRepresentation: d as! CFDictionary) else { return false }
+            return b.intersects(r)
+        }
+    }
+
     private func mouseMoved(_ p: NSPoint) { hover.moved(inNotch: notchRect.insetBy(dx: -1, dy: -1).contains(p)) }
-    private func mouseLeft() { hover.left() }
+    private func mouseLeft() {
+        hover.left()
+        if revealed && !model.isOpen { revealed = false }   // pointed at but not opened: may hide again
+    }
 
     /// Finds the notch screen again and brings the shelf back to the front.
     func showAgain() {

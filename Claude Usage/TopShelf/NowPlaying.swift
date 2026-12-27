@@ -15,6 +15,13 @@ final class NowPlaying {
     var playerID: String?
     /// False once the helper cannot run on this macOS; the music card then says so.
     var available = true
+    /// Song length and position in seconds; `elapsed` was true at `elapsedAt` and runs on at `rate` (0 while paused).
+    var duration: Double?
+    var elapsed: Double?
+    var elapsedAt = Date()
+    var rate: Double = 0
+    /// Synced lyrics for the current song, looked up once per song.
+    let lyrics: Lyrics
 
     enum Command: Int { case play = 0, pause = 1, toggle = 2, next = 4, previous = 5 }
 
@@ -25,11 +32,26 @@ final class NowPlaying {
     private var startedAt = Date()
 
     init(resources: URL?) {
+        lyrics = Lyrics(live: resources != nil)
         if let resources { start(resources) }
     }
 
     func send(_ c: Command) {
         try? input?.write(contentsOf: Data("\(c.rawValue)\n".utf8))
+    }
+
+    /// Where the song is now, worked out from the last report so the bar moves without asking the player every second.
+    func position(at now: Date = Date()) -> Double? {
+        guard let elapsed else { return nil }
+        let p = elapsed + (isPlaying ? (rate > 0 ? rate : 1) : 0) * now.timeIntervalSince(elapsedAt)
+        return min(max(p, 0), duration ?? .infinity)
+    }
+
+    /// Jumps to a point in the song (the progress bar and a lyric line).
+    func seek(to seconds: Double) {
+        let t = max(0, min(seconds, duration ?? seconds))
+        try? input?.write(contentsOf: Data(String(format: "s%.2f\n", t).utf8))
+        elapsed = t; elapsedAt = Date()   // move the bar at once; the player's own report follows
     }
 
     private func start(_ res: URL) {
@@ -80,6 +102,11 @@ final class NowPlaying {
         album = d["album"] as? String
         isPlaying = d["playing"] as? Bool ?? false
         playerID = d["bundle"] as? String
+        duration = (d["duration"] as? Double).flatMap { $0 > 0 ? $0 : nil }
+        elapsed = d["elapsed"] as? Double
+        elapsedAt = (d["at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
+        rate = d["rate"] as? Double ?? (isPlaying ? 1 : 0)
+        lyrics.song(title: title, artist: artist, album: album, duration: duration)
         let art = d["art"] as? String
         if art != lastArt {   // pictures arrive with every update; decode only a new one
             lastArt = art

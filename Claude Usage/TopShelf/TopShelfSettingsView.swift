@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Top Shelf Settings, laid out as the approved settings mockup (settings-mockup.html), in the Mac's own grouped style.
 struct TopShelfSettingsView: View {
@@ -37,6 +38,7 @@ struct TopShelfSettingsView: View {
                     }
                 }
             }
+            IslandSettings(model: model)
             Section("Opening") {
                 Picker("Open the shelf by", selection: $model.openMode) {
                     ForEach(ShelfModel.OpenMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -85,6 +87,40 @@ struct TopShelfSettingsView: View {
             Text(title)
             Text(hint)
         }
+    }
+}
+
+/// The island's style and look, as in the approved Skylight mockup.
+struct IslandSettings: View {
+    @Bindable var model: ShelfModel
+    var body: some View {
+        Section("Island") {
+            Picker("Style", selection: $model.style) {
+                ForEach(ShelfModel.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Picker("Look", selection: Binding(get: { model.theme }, set: { t in
+                if t == .picture && model.picture == nil { choosePicture() } else { model.theme = t }
+            })) {
+                ForEach(ShelfModel.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if model.theme == .picture {
+                LabeledContent("Picture") { Button("Choose…", action: choosePicture) }
+            }
+            Toggle(isOn: $model.hideWhenCovered) {
+                Text("Hide while a window is under it")
+                Text("Floating style only. Point at the top middle to bring it back.")
+            }
+            .toggleStyle(.switch)
+            .disabled(model.style != .floating)
+        }
+    }
+
+    private func choosePicture() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.message = "Choose a picture for the island"
+        if panel.runModal() == .OK, let url = panel.url { model.setPicture(from: url) }
     }
 }
 

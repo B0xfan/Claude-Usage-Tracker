@@ -9,6 +9,7 @@ typedef void (*GetClientFn)(dispatch_queue_t, void (^)(id));
 typedef NSString *(*ClientBundleFn)(id);
 typedef void (*RegisterFn)(dispatch_queue_t);
 typedef BOOL (*SendFn)(int, NSDictionary *);
+typedef void (*SetElapsedFn)(double);
 
 static void *mr(const char *name) {
     static void *h; if (!h) h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
@@ -33,6 +34,10 @@ static void emit(void) {
                                        @"album": @"kMRMediaRemoteNowPlayingInfoAlbum", @"duration": @"kMRMediaRemoteNowPlayingInfoDuration",
                                        @"elapsed": @"kMRMediaRemoteNowPlayingInfoElapsedTime"};
                 for (NSString *k in keys) { id v = info[keys[k]]; if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) o[k] = v; }
+                // elapsed is measured at this moment and runs on at this rate, so the app can move the progress bar itself
+                id at = info[@"kMRMediaRemoteNowPlayingInfoTimestamp"], rate = info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"];
+                if ([at isKindOfClass:NSDate.class]) o[@"at"] = @([at timeIntervalSince1970]);
+                if ([rate isKindOfClass:NSNumber.class]) o[@"rate"] = rate;
                 NSData *art = info[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
                 if ([art isKindOfClass:NSData.class] && art.length < 2000000) o[@"art"] = [art base64EncodedStringWithOptions:0];
                 NSData *json = [NSJSONSerialization dataWithJSONObject:o options:0 error:nil];
@@ -44,7 +49,7 @@ static void emit(void) {
 }
 
 // Streams one JSON line per change. Reads command numbers, one per line, from stdin
-// (0 play, 1 pause, 2 toggle, 4 next, 5 previous); exits when stdin closes, so it never outlives Top Shelf.
+// (0 play, 1 pause, 2 toggle, 4 next, 5 previous, or "s<seconds>" to jump in the song); exits when stdin closes, so it never outlives Top Shelf.
 void ts_stream(void) {
     const char *needed[] = {"MRMediaRemoteGetNowPlayingInfo", "MRMediaRemoteGetNowPlayingApplicationIsPlaying", "MRMediaRemoteGetNowPlayingClient",
                             "MRNowPlayingClientGetBundleIdentifier", "MRMediaRemoteRegisterForNowPlayingNotifications", "MRMediaRemoteSendCommand"};
@@ -62,6 +67,12 @@ static void readCommands(void) {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         char line[32];
         while (fgets(line, sizeof line, stdin)) {
+            if (line[0] == 's') {
+                double t = atof(line + 1);
+                SetElapsedFn seek = (SetElapsedFn)mr("MRMediaRemoteSetElapsedTime");
+                if (seek && t >= 0) dispatch_async(dispatch_get_main_queue(), ^{ seek(t); });
+                continue;
+            }
             int c = atoi(line);
             if (c < 0 || c > 5) continue;
             dispatch_async(dispatch_get_main_queue(), ^{ ((SendFn)mr("MRMediaRemoteSendCommand"))(c, nil); });
