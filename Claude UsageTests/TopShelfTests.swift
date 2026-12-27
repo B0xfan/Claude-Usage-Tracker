@@ -714,9 +714,70 @@ extension SelfTest {
               post(q, #"{"session_id":"p7","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"},"cwd":"\#(NSTemporaryDirectory())remember-summarizer"}"#) == 200
               && q.pending.isEmpty)
 
+        // Claude's multiple-choice question: the island holds it and answers through the question tool's own hook.
+        let question = #"{"session_id":"k1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","cwd":"/Users/x/sample-project","tool_input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Blue","description":"Like the others"},{"label":"Green"}],"multiSelect":false},{"question":"Which pages?","header":"Pages","options":[{"label":"Home"},{"label":"Shop"}],"multiSelect":true}]}}"#
+        let k1 = waiting(question)
+        check("question: Claude's question waits for John on the shelf", k1 != nil && q.question?.questions.count == 2)
+        check("question: choices, their notes and tick boxes are read",
+              q.question?.questions.first?.options == [Agents.Question.Option(label: "Blue", note: "Like the others"), Agents.Question.Option(label: "Green", note: "")]
+              && q.question?.questions.last?.multi == true)
+        check("question: the chat shows its question", q.sessions.first { $0.id == "k1" }?.detail == "has a question: Which colour?")
+        check("question: Allow and Deny do not answer a question", k1.flatMap { q.decide($0, .allow) } == nil && q.question != nil)
+        let qBody = k1.flatMap { q.answer($0, ["Which colour?": "Blue", "Which pages?": "Home, Shop"]) } ?? ""
+        let qRoot = (try? JSONSerialization.jsonObject(with: Data(qBody.utf8))) as? [String: Any]
+        let qOut = qRoot?["hookSpecificOutput"] as? [String: Any]
+        let qInput = qOut?["updatedInput"] as? [String: Any]
+        check("question: the answer allows the tool with Claude's own questions plus the answers",
+              qOut?["hookEventName"] as? String == "PreToolUse" && qOut?["permissionDecision"] as? String == "allow"
+              && (qInput?["questions"] as? [Any])?.count == 2
+              && (qInput?["answers"] as? [String: String]) == ["Which colour?": "Blue", "Which pages?": "Home, Shop"])
+        check("question: an answered question leaves the shelf", q.pending.isEmpty && q.question == nil)
+        let k2 = waiting(question.replacingOccurrences(of: "\"k1\"", with: "\"k2\""))
+        if let k2 { q.askInTerminal(k2) }
+        check("question: Answer in the terminal hands it back with no answer", k2 != nil && q.pending.isEmpty)
+        check("question: one the island cannot read is left to the terminal",
+              post(q, #"{"session_id":"k3","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","cwd":"/x/p","tool_input":{"questions":[{"question":"No choices"}]}}"#) == 200
+              && q.pending.isEmpty)
+        check("question: a helper's question is left to the terminal",
+              post(q, question.replacingOccurrences(of: "\"k1\"", with: "\"k4\",\"agent_id\":\"h9\"")) == 200 && q.pending.isEmpty)
+        check("question: a permission prompt for the question tool is left to the terminal",
+              post(q, #"{"session_id":"k5","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","cwd":"/x/p","tool_input":{}}"#) == 200
+              && q.pending.isEmpty)
+
         check("agents: a partial request waits for the rest", { if case .incomplete = Agents.parse(Data("POST /event HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}".utf8)) { return true }; return false }())
         check("agents: an oversized request is refused", { if case .bad = Agents.parse(Data("POST /event HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n".utf8)) { return true }; return false }())
         check("agents: secrets compare correctly", Agents.same("abc", "abc") && !Agents.same("abc", "abd") && !Agents.same("abc", "ab"))
+
+        // Alerts: the shelf command's post, the battery levels, and the command file itself.
+        var built: BuildAlert.Result?
+        q.onBuild = { built = $0 }
+        check("alerts: a finished build is read and shown",
+              post(q, "command=npm+test&code=0&seconds=42&cwd=%2FUsers%2Fx%2Fwebsite", path: "/build") == 200
+              && built == BuildAlert.Result(command: "npm test", code: 0, seconds: 42, folder: "website")
+              && BuildAlert.alert(built!) == IslandAlert(kind: .passed, title: "npm test", status: "Passed · website", big: "0:42"))
+        check("alerts: a plus sign in the command survives", BuildAlert.parse(Data("command=a%2Bb&code=1&cwd=%2Fp".utf8))?.command == "a+b")
+        check("alerts: a failed build shows red", BuildAlert.parse(Data("command=make&code=2&seconds=75&cwd=%2Fp".utf8)).map(BuildAlert.alert)?.kind == .failed)
+        check("alerts: a build post needs the secret", post(q, "command=x&code=0", token: "wrong", path: "/build") == 401)
+        check("alerts: a build post without a command is refused", post(q, "code=0", path: "/build") == 400)
+        var warned: Set<Int> = []
+        let levels = [25, 20, 19, 12, 9, 4, 3].map { BatteryWatch.lowWarning(percent: $0, charging: false, warned: &warned) }
+        check("alerts: low battery warns once each at 20, 10 and 5", levels == [nil, 20, nil, nil, 10, 5, nil])
+        _ = BatteryWatch.lowWarning(percent: 50, charging: true, warned: &warned)
+        check("alerts: the charger resets the battery warnings", warned.isEmpty)
+        var jump: Set<Int> = []
+        check("alerts: dropping straight to 8 warns once, at 10",
+              BatteryWatch.lowWarning(percent: 8, charging: false, warned: &jump) == 10
+              && BatteryWatch.lowWarning(percent: 7, charging: false, warned: &jump) == nil)
+        let bin = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: bin) }
+        let shelfFile = bin.appendingPathComponent("shelf")
+        check("alerts: the shelf command is set up and runnable",
+              (try? BuildAlert.install(at: shelfFile)) != nil && BuildAlert.installed(at: shelfFile)
+              && FileManager.default.isExecutableFile(atPath: shelfFile.path))
+        try? Data("#!/bin/sh\necho mine\n".utf8).write(to: shelfFile)
+        check("alerts: someone else's shelf command is never replaced",
+              { do { try BuildAlert.install(at: shelfFile); return false } catch BuildAlert.InstallError.taken { return true } catch { return false } }()
+              && (try? String(contentsOf: shelfFile, encoding: .utf8)) == "#!/bin/sh\necho mine\n")
 
         // One-click install, on a copy in a temporary folder (never the real ~/.claude).
         let settings = d.appendingPathComponent("claude/settings.json")
@@ -729,6 +790,10 @@ extension SelfTest {
         check("install: a backup of the old settings is made first", backup.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == original)
         check("install: John's own settings and hooks are kept", after?["model"] as? String == "opus" && (hooks?["Stop"] as? [Any])?.count == 2)
         check("install: every event is connected, subagents included", Agents.events.allSatisfy { (hooks?[$0] as? [Any])?.isEmpty == false })
+        let questionHook = (hooks?["PreToolUse"] as? [[String: Any]])?.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
+            .first { ($0["command"] as? String)?.contains(Agents.marker) == true }
+        check("install: the question hook waits for John's answer too",
+              questionHook?["command"] as? String == Agents.approvalCommand && questionHook?["async"] == nil)
         check("install: Claude's question tool is matched, permission requests are connected",
               ((hooks?["PreToolUse"] as? [[String: Any]])?.first?["matcher"] as? String) == "AskUserQuestion"
               && (hooks?["PermissionRequest"] as? [[String: Any]])?.first?["matcher"] == nil)

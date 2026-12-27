@@ -89,6 +89,28 @@ final class ShelfModel {
     var hideWhenCovered: Bool = TopShelfDefaults.store.object(forKey: "hideWhenCovered") as? Bool ?? false {
         didSet { TopShelfDefaults.store.set(hideWhenCovered, forKey: "hideWhenCovered") }
     }
+    /// Short alerts from the closed island (Settings > Island).
+    var lowBatteryAlert: Bool = TopShelfDefaults.store.object(forKey: "lowBatteryAlert") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(lowBatteryAlert, forKey: "lowBatteryAlert") }
+    }
+    var plugAlert: Bool = TopShelfDefaults.store.object(forKey: "plugAlert") as? Bool ?? false {
+        didSet { TopShelfDefaults.store.set(plugAlert, forKey: "plugAlert") }
+    }
+    var buildAlerts: Bool = TopShelfDefaults.store.object(forKey: "buildAlerts") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(buildAlerts, forKey: "buildAlerts") }
+    }
+    /// The alert on show, for a few seconds; a newer one replaces it.
+    private(set) var alert: IslandAlert?
+    @ObservationIgnored private var alertWork: DispatchWorkItem?
+    static var alertSeconds: TimeInterval = 4.5
+    func show(_ a: IslandAlert) {
+        alert = a
+        alertWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.alert = nil }
+        alertWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.alertSeconds, execute: work)
+    }
+    func dismissAlert() { alertWork?.cancel(); alert = nil }
     var geometry = ShelfNotchGeometry(screenWidth: 1512, leftWidth: 662, rightWidth: 662, topInset: 32, menuBarHeight: 32)
     let music: NowPlaying
     let sound: SoundOutput
@@ -98,6 +120,7 @@ final class ShelfModel {
     let clipboard: ClipboardHistory
     let screenshots: Screenshots
     let agents: Agents
+    let battery: BatteryWatch
 
     /// `live` starts the system services; the self-test and pictures use a quiet model.
     init(live: Bool = false, folder: URL? = nil) {
@@ -110,6 +133,7 @@ final class ShelfModel {
         clipboard = ClipboardHistory(dir: dir, live: live)
         screenshots = Screenshots(live: live)
         agents = Agents(dir: dir, live: live)
+        battery = BatteryWatch(live: false)   // started below, once its settings can be read
         if live {
             clipboard.shrinkLevel = { [weak self] in self?.screenshots.copiedLevel }
             agents.onSound = { [weak self] s in self?.soundFile(s).map(AlertSounds.play) }
@@ -118,6 +142,11 @@ final class ShelfModel {
                 if AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) { Self.postPasteKeys() }
             }
         }
+        agents.onBuild = { [weak self] r in if self?.buildAlerts == true { self?.show(BuildAlert.alert(r)) } }
+        battery.onAlert = { [weak self] a in self?.show(a) }
+        battery.lowOn = { [weak self] in self?.lowBatteryAlert ?? false }
+        battery.plugOn = { [weak self] in self?.plugAlert ?? false }
+        if live { battery.start() }
         agents.onApproval = { [weak self] in
             // a request arrived: put it in front of John, on the page he is already looking at or by opening the shelf
             guard let self, self.openForApproval else { return }
@@ -179,6 +208,7 @@ final class ShelfModel {
     static let side: CGFloat = 37.5
     static let flare: CGFloat = 4.5
     var collapsedSize: CGSize {
+        if alert != nil { return style == .floating ? CGSize(width: 380, height: 58) : CGSize(width: max(380, geometry.notchWidth + 120), height: geometry.notchHeight + 54) }
         if style == .floating { return CGSize(width: hasBanners ? 300 : 150, height: hasBanners ? 36 : 26) }
         return CGSize(width: geometry.notchWidth + (hasBanners ? 2 * (Self.side + Self.flare) : 0), height: geometry.notchHeight)
     }
@@ -188,7 +218,8 @@ final class ShelfModel {
     var pageHeight: CGFloat {
         switch page {
         case .tray: 172
-        case .agents where agents.question != nil: 250
+        case .agents where agents.question != nil:   // header, question, choices (up to four shown), typed answer, footer
+            140 + 44 * CGFloat(min(4, agents.question?.questions.map(\.options.count).max() ?? 2))
         default: 106
         }
     }
@@ -334,6 +365,8 @@ final class ShelfController {
             revealed = false
             wasOpen = false
             if panel.isKeyWindow { panel.orderOut(nil) }   // hand typing back to the app John was in
+            let c = model.collapsedSize
+            if c.width > panel.frame.width || c.height > panel.frame.height { panel.setFrame(frame(c), display: true) }   // an alert grows it at once
             // shrink the window after the closing animation, unless it was reopened meanwhile
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self, !self.model.isOpen else { return }

@@ -51,7 +51,7 @@ struct ShelfView: View {
     var body: some View {
         let size = model.isOpen ? model.openSize : model.collapsedSize
         ZStack(alignment: .top) {
-            if model.isOpen { openContent } else if model.style == .floating { floatingPill } else { closedContent }
+            if model.isOpen { openContent } else if let a = model.alert { alertContent(a) } else if model.style == .floating { floatingPill } else { closedContent }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background { fill }
@@ -65,6 +65,7 @@ struct ShelfView: View {
         .onChange(of: dropTargeted) { _, over in if over && !model.isOpen { model.open(.files) } }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: model.isOpen)
+        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: model.alert)
         .environment(\.colorScheme, .dark)
     }
 
@@ -116,6 +117,34 @@ struct ShelfView: View {
         .onTapGesture {
             if model.openMode != .hover { model.open(model.agents.activeState == .attention ? .agents : .tray) }
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A finished build or a battery warning drops out of the closed island for a few seconds (Skylight's alert). A click dismisses it.
+    private func alertContent(_ a: IslandAlert) -> some View {
+        let (symbol, tint): (String, Color) = switch a.kind {
+        case .passed: ("checkmark", Look.passGreen)
+        case .failed: ("xmark", .red)
+        case .battery: ("battery.25percent", Look.orange)
+        case .plugged: ("bolt.fill", Look.green)
+        case .unplugged: ("battery.100percent", Look.dim)
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .bold)).foregroundStyle(tint)
+                .frame(width: 34, height: 34).background(Circle().fill(tint.opacity(0.18)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(a.title).font(Look.title).lineLimit(1)
+                Text(a.status).font(Look.small).foregroundStyle(a.kind == .battery ? tint : Look.dim).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Text(a.big).font(.system(size: 22, weight: .semibold).monospacedDigit())
+                .foregroundStyle(a.kind == .battery || a.kind == .failed ? tint : .white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, model.style == .notch ? model.geometry.notchHeight : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { model.dismissAlert() }
         .accessibilityElement(children: .combine)
     }
 

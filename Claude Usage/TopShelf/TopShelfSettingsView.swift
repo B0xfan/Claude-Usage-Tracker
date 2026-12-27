@@ -113,7 +113,32 @@ struct IslandSettings: View {
             }
             .toggleStyle(.switch)
             .disabled(model.style != .floating)
+            Toggle(isOn: $model.lowBatteryAlert) {
+                Text("Low battery alert")
+                Text("At 20%, 10% and 5%, once each time.")
+            }
+            .toggleStyle(.switch)
+            Toggle("Plugged in and unplugged alert", isOn: $model.plugAlert).toggleStyle(.switch)
+            Toggle(isOn: $model.buildAlerts) {
+                Text("Build alerts")
+                Text("Type shelf before a command, as in \"shelf npm test\". The island shows whether it passed.")
+            }
+            .toggleStyle(.switch)
+            if model.buildAlerts {
+                LabeledContent("Shelf command") {
+                    if shelfReady { Text("Set up").foregroundStyle(.secondary) } else { Button("Set up", action: setUpShelf) }
+                }
+                if let shelfNote { Text(shelfNote).font(.caption).foregroundStyle(.secondary) }
+            }
         }
+    }
+
+    @State private var shelfReady = BuildAlert.installed()
+    @State private var shelfNote: String?
+    private func setUpShelf() {
+        do { try BuildAlert.install(); shelfReady = true; shelfNote = nil } catch BuildAlert.InstallError.taken {
+            shelfNote = "Another program called shelf is already in ~/.local/bin, so it was left alone."
+        } catch { shelfNote = "Could not set it up: \(error.localizedDescription)" }
     }
 
     private func choosePicture() {

@@ -31,6 +31,17 @@ final class Agents {
         var key: String       // fingerprint of the tool call, for "always"
         var suggestions: Data?   // Claude's own "don't ask again" rules, applied when John says Always
         var requested: Date
+        /// Set when this is Claude's multiple-choice question (AskUserQuestion) rather than a permission request.
+        var questions: [Question] = []
+        var input: Data? = nil   // the question tool's own input, sent back with John's answers
+    }
+
+    /// One of Claude's multiple-choice questions, as the island shows it.
+    struct Question: Equatable {
+        struct Option: Equatable { var label: String; var note: String }
+        var text: String
+        var options: [Option]
+        var multi: Bool
     }
 
     /// John's answer. "always" also lets this exact call through without asking again, until Top Shelf quits.
@@ -44,13 +55,17 @@ final class Agents {
     static var listenPort: UInt16 = port
     static let events = ["UserPromptSubmit", "PostToolUse", "Stop", "Notification", "SessionEnd", "SubagentStart", "SubagentStop",
                          "PermissionRequest", "PreToolUse"]
-    /// Events that only need some tools: PreToolUse is wanted only for Claude's multiple-choice question (for its sound).
+    /// Events that only need some tools: PreToolUse is wanted only for Claude's multiple-choice question.
     static let matchers = ["PreToolUse": "AskUserQuestion"]
+    /// Events whose hook waits for John's answer: a permission request, and Claude's question (the only PreToolUse matched).
+    static let waiting: Set<String> = ["PermissionRequest", "PreToolUse"]
     private(set) var sessions: [Session] = []
     private(set) var lastSignal: Date?
     private(set) var listenerProblem: String?
     /// Permission requests waiting for John, oldest first.
     private(set) var pending: [Approval] = []
+    /// The question card on show, when the request at the front is one of Claude's questions.
+    var question: Approval? { pending.first.flatMap { $0.questions.isEmpty ? nil : $0 } }
     let token: String
     private let dir: URL?
     private var listener: NWListener?
@@ -65,6 +80,8 @@ final class Agents {
     static var answerTimeout: TimeInterval = 540
     /// Set by the app: a request arrived and the shelf should show it.
     @ObservationIgnored var onApproval: (() -> Void)?
+    /// Set by the app: the `shelf` command reported a finished build.
+    @ObservationIgnored var onBuild: ((BuildAlert.Result) -> Void)?
     /// Subagents that just stopped: a late hook post from one must not bring it back (hooks are separate processes).
     private var stopped: [String: Date] = [:]
 
@@ -196,37 +213,56 @@ final class Agents {
 
     /// Returns what to do with one hook post and updates the sessions.
     func handle(_ r: Request, now: Date) -> Handling {
-        guard r.method == "POST", r.path == "/event" else { return .done(404) }
+        guard r.method == "POST", r.path == "/event" || r.path == "/build" else { return .done(404) }
         guard let given = r.headers["x-top-shelf-token"], Self.same(given, token) else { return .done(401) }
+        if r.path == "/build" {   // the `shelf` command finished a build or test run
+            guard let b = BuildAlert.parse(r.body) else { return .done(400) }
+            onBuild?(b)
+            return .done(200)
+        }
         guard let json = try? JSONSerialization.jsonObject(with: r.body) as? [String: Any],
               let id = json["session_id"] as? String, let event = json["hook_event_name"] as? String else { return .done(400) }
         lastSignal = now
         let oneOff = r.headers["x-claude-entrypoint"]?.hasPrefix("sdk") == true
-        // A permission request from one of John's chats holds the hook open until he answers in the shelf,
+        // A permission request or a question from one of John's chats holds the hook open until he answers in the shelf,
         // so Claude waits for him there instead of in the terminal. Helpers and background runs answer nothing.
-        if event == "PermissionRequest", !oneOff, Self.agentID(json) == nil {
-            return ask(json, sessionID: id, now: now, oneOff: oneOff)
+        let asksQuestion = event == "PreToolUse" && json["tool_name"] as? String == "AskUserQuestion"
+        if event == "PermissionRequest" || asksQuestion, !oneOff, Self.agentID(json) == nil {
+            return ask(json, event: event, sessionID: id, now: now, oneOff: oneOff)
         }
         apply(id: id, event: event, json: json, now: now, oneOff: oneOff)
         return .done(200)
     }
 
     /// Puts a permission request on the shelf and keeps Claude waiting for John's answer.
-    private func ask(_ json: [String: Any], sessionID: String, now: Date, oneOff: Bool) -> Handling {
+    private func ask(_ json: [String: Any], event: String, sessionID: String, now: Date, oneOff: Bool) -> Handling {
         let cwd = json["cwd"] as? String ?? ""
         if Self.isHelperFolder(cwd) { return .done(200) }
         let tool = json["tool_name"] as? String ?? "a tool"
         let input = json["tool_input"] as? [String: Any] ?? [:]
+        // Questions are answered from their PreToolUse hook; a permission prompt for one, if Claude shows it, stays in the terminal.
+        if event == "PermissionRequest" && tool == "AskUserQuestion" { return .done(200) }
+        let questions = event == "PreToolUse" ? Self.questions(input) : []
+        if event == "PreToolUse" && questions.isEmpty {   // a question the island cannot read: the terminal asks it as usual
+            apply(id: sessionID, event: event, json: json, now: now, oneOff: oneOff)
+            return .done(200)
+        }
         let key = Self.fingerprint(tool, input)
-        if allowed.contains(key) { return .answer(Self.body(.allow)) }   // John said "always" to this exact call
-        let a = Approval(id: UUID().uuidString, sessionID: sessionID, project: Self.projectName(cwd), tool: tool,
+        if questions.isEmpty, allowed.contains(key) { return .answer(Self.body(.allow)) }   // John said "always" to this exact call
+        var a = Approval(id: UUID().uuidString, sessionID: sessionID, project: Self.projectName(cwd), tool: tool,
                          action: Self.action(tool), detail: Self.detail(tool, input), key: key,
                          suggestions: Self.suggestions(json), requested: now)
-        sounds(id: sessionID, event: "PermissionRequest", json: json, now: now)   // the question sound, once
+        if !questions.isEmpty {
+            a.questions = questions
+            a.input = try? JSONSerialization.data(withJSONObject: input)
+            a.action = "has a question"
+            a.detail = questions[0].text
+        }
+        sounds(id: sessionID, event: event, json: json, now: now)   // the question sound, once
         apply(id: sessionID, event: "Notification",
               json: ["notification_type": "permission_prompt", "message": a.action, "cwd": cwd], now: now, oneOff: oneOff)
         if let i = sessions.firstIndex(where: { $0.id == sessionID }) {
-            sessions[i].detail = "wants to " + a.action + (a.detail.isEmpty ? "" : ": " + a.detail)
+            sessions[i].detail = (a.questions.isEmpty ? "wants to " : "") + a.action + (a.detail.isEmpty ? "" : ": " + a.detail)
             sessions[i].updated = now
         }
         pending.append(a)
@@ -241,11 +277,48 @@ final class Agents {
     /// Returns the body Claude is given, or nil when the request is no longer waiting.
     @discardableResult
     func decide(_ id: String, _ answer: Answer) -> String? {
-        guard let a = pending.first(where: { $0.id == id }) else { return nil }
+        guard let a = pending.first(where: { $0.id == id }), a.questions.isEmpty else { return nil }
         if answer == .always { allowed.insert(a.key) }
         let body = Self.body(answer, suggestions: a.suggestions)
         finish(id, body: body)
         return body
+    }
+
+    /// John's answers to a question card: question text to the chosen label (several joined with ", ") or his own words.
+    /// Returns the body Claude is given, or nil when the question is no longer waiting.
+    @discardableResult
+    func answer(_ id: String, _ replies: [String: String]) -> String? {
+        guard let a = pending.first(where: { $0.id == id }), !a.questions.isEmpty else { return nil }
+        let body = Self.questionBody(a.input, replies)
+        finish(id, body: body)
+        return body
+    }
+
+    /// "Answer in the terminal": the held hook returns nothing, so Claude Code shows the question there as usual.
+    func askInTerminal(_ id: String) { finish(id, body: "") }
+
+    /// Claude Code's answer for the question hook: the question tool's own input plus `answers`, allowed to run.
+    static func questionBody(_ input: Data?, _ replies: [String: String]) -> String {
+        var updated = input.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        updated["answers"] = replies
+        let root: [String: Any] = ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                          "updatedInput": updated]]
+        guard let data = try? JSONSerialization.data(withJSONObject: root) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The questions in AskUserQuestion's input; empty when any of them cannot be read, so the terminal asks instead.
+    static func questions(_ input: [String: Any]) -> [Question] {
+        guard let list = input["questions"] as? [[String: Any]], !list.isEmpty else { return [] }
+        let out: [Question] = list.compactMap { q in
+            guard let text = q["question"] as? String, !text.isEmpty,
+                  let options = (q["options"] as? [[String: Any]])?.compactMap({ o -> Question.Option? in
+                      guard let label = o["label"] as? String, !label.isEmpty else { return nil }
+                      return Question.Option(label: label, note: o["description"] as? String ?? "")
+                  }), !options.isEmpty else { return nil }
+            return Question(text: text, options: options, multi: q["multiSelect"] as? Bool ?? false)
+        }
+        return out.count == list.count ? out : []
     }
 
     /// Claude Code's answer for the permission hook: an empty body means "ask in the terminal".
@@ -487,11 +560,11 @@ final class Agents {
     static let approvalCommand = #"curl -s -m 570 -H @"$HOME/Library/Application Support/Top Shelf/agent-header" -H "X-Claude-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7823/event || true"#
     static let marker = "127.0.0.1:7823/event"
 
-    static func command(for event: String) -> String { event == "PermissionRequest" ? approvalCommand : hookCommand }
+    static func command(for event: String) -> String { waiting.contains(event) ? approvalCommand : hookCommand }
 
-    /// The hook entry for an event. Only the permission request waits for an answer, so only it may not be async.
+    /// The hook entry for an event. Only the hooks that wait for John's answer may not be async.
     static func hookEntry(_ event: String) -> [String: Any] {
-        if event == "PermissionRequest" { return ["type": "command", "command": approvalCommand, "timeout": hookTimeout] }
+        if waiting.contains(event) { return ["type": "command", "command": approvalCommand, "timeout": hookTimeout] }
         return ["type": "command", "command": hookCommand, "async": true, "timeout": 5]
     }
 
@@ -581,7 +654,7 @@ final class Agents {
                     // only Top Shelf's own curl command, never a script of John's that posts to the same address
                     if let c = h["command"] as? String, c.hasPrefix("curl "), c.contains(marker) {
                         h["command"] = Self.command(for: event)
-                        if event == "PermissionRequest" {   // an older install posted and forgot; this one waits
+                        if waiting.contains(event) {   // an older install posted and forgot; this one waits
                             h["async"] = nil
                             h["timeout"] = Self.hookTimeout
                         }
@@ -616,6 +689,10 @@ struct AgentsPage: View {
 
     var body: some View {
         let agents = model.agents
+        if let q = agents.question { QuestionCard(model: model, ask: q).id(q.id) } else { list(agents) }
+    }
+
+    private func list(_ agents: Agents) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let a = agents.pending.first { approvalCard(a) }
             if agents.sessions.isEmpty {
@@ -729,5 +806,115 @@ struct AgentsPage: View {
         } catch {
             installNote = "Could not connect: Claude Code's settings file could not be read. Nothing was changed."
         }
+    }
+}
+
+/// Claude's multiple-choice question, Skylight-style: one question at a time, a click answers it, or type your own words.
+/// Several choices allowed: tick boxes and a Send button. "Answer in the terminal" hands it back to Claude Code.
+struct QuestionCard: View {
+    let model: ShelfModel
+    let ask: Agents.Approval
+    @State private var step = 0
+    @State private var replies: [String: String] = [:]
+    @State private var ticked: Set<Int> = []
+    @State private var typed = ""
+    @State private var hovered: Int?
+
+    var body: some View {
+        let q = ask.questions[min(step, ask.questions.count - 1)]
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 9) {
+                Text("!").font(.system(size: 13, weight: .heavy)).foregroundStyle(Look.amber)
+                    .frame(width: 26, height: 26).background(Color(red: 0x2b / 255, green: 0x21 / 255, blue: 0x16 / 255), in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Claude · \(ask.project)").font(Look.title).lineLimit(1)
+                    Text("Has a question").font(Look.small).foregroundStyle(Look.amber)
+                }
+                Spacer(minLength: 6)
+                if ask.questions.count > 1 {
+                    Text("\(step + 1) of \(ask.questions.count)").font(Look.small).foregroundStyle(Look.dim).fixedSize()
+                }
+            }
+            Text(q.text).font(.system(size: 14, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 5) {
+                    ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in option(i, o, q) }
+                }
+            }
+            .scrollIndicators(.never)
+            HStack(spacing: 6) {
+                TextField("Something else", text: $typed).textFieldStyle(.plain).font(.system(size: 12))
+                    .onSubmit { sendTyped(q) }
+                Button { sendTyped(q) } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold))
+                        .frame(width: 22, height: 22).background(Color(white: 0.23), in: Circle())
+                }
+                .buttonStyle(.plain).disabled(typedAnswer.isEmpty).accessibilityLabel("Send your own answer")
+            }
+            .padding(.leading, 12).padding(.trailing, 4).frame(height: 30)
+            .background(Look.button, in: RoundedRectangle(cornerRadius: 11))
+            HStack(spacing: 8) {
+                if q.multi {
+                    Button(step + 1 < ask.questions.count ? "Next" : "Send") {
+                        send(ticked.sorted().map { q.options[$0].label }.joined(separator: ", "), q)
+                    }
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 12).frame(height: 22)
+                    .background(ticked.isEmpty ? Look.button : Look.blue, in: Capsule())
+                    .disabled(ticked.isEmpty)
+                }
+                Spacer()
+                Button("Answer in the terminal") {
+                    model.agents.askInTerminal(ask.id)
+                    if model.agents.pending.isEmpty { model.close() }
+                }
+                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Look.dim)
+                .help("Claude shows this question in the terminal instead")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var typedAnswer: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func option(_ i: Int, _ o: Agents.Question.Option, _ q: Agents.Question) -> some View {
+        let on = ticked.contains(i) || hovered == i
+        return Button {
+            if q.multi { if ticked.contains(i) { ticked.remove(i) } else { ticked.insert(i) } } else { send(o.label, q) }
+        } label: {
+            HStack(spacing: 8) {
+                if q.multi { Image(systemName: ticked.contains(i) ? "checkmark.square.fill" : "square").font(.system(size: 13)) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(o.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    if !o.note.isEmpty {
+                        Text(o.note).font(Look.small).foregroundStyle(on ? Color.black.opacity(0.6) : Look.dim).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(on ? Color.black : Color.white)
+            .background(on ? Color.white : Color(white: 0x1c / 255), in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(RoundedRectangle(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 ? i : (hovered == i ? nil : hovered) }
+        .accessibilityAddTraits(ticked.contains(i) ? .isSelected : [])
+    }
+
+    private func sendTyped(_ q: Agents.Question) {
+        guard !typedAnswer.isEmpty else { return }
+        send(typedAnswer, q)
+    }
+
+    /// Records this question's answer, then shows the next one or sends them all to Claude.
+    private func send(_ answer: String, _ q: Agents.Question) {
+        replies[q.text] = answer
+        typed = ""; ticked = []; hovered = nil
+        if step + 1 < ask.questions.count { step += 1; return }
+        model.agents.answer(ask.id, replies)
+        if model.agents.pending.isEmpty { model.close() }   // the next request keeps the shelf open
     }
 }
