@@ -131,7 +131,8 @@ enum SelfTest {
         check("toggling the open page closes", !m.isOpen)
         m.open(.tray, byHover: true); m.toggle(.files)
         check("toggling another page switches to it", m.isOpen && m.page == .files && !m.openedByHover)
-        check("open size matches Bartender's (611 x 174)", m.openSize == CGSize(width: 611, height: 174))
+        check("open: Bartender's 611 pt width, as tall as the page plus the button bar",
+              m.openSize == CGSize(width: 611, height: m.topInset + 106 + 12 + ShelfModel.barHeight + 12))
         check("closed with nothing going on: exactly the notch", m.collapsedSize.width == m.geometry.notchWidth)
         func agentPost(_ json: String) { _ = SelfTest.post(m.agents, json) }
         agentPost(#"{"session_id":"w","hook_event_name":"UserPromptSubmit","cwd":"/x/p"}"#)
