@@ -108,8 +108,11 @@ final class KeepAwakeShortcutTests: XCTestCase {
     func testShortcutSymbolsAreSeparateAndLightPreviewIsActuallyLight() throws {
         let combo = KeyCombo(keyCode: UInt16(kVK_ANSI_K), modifierFlags: [.control, .option, .command])
         XCTAssertEqual(combo.displayComponents, ["⌃", "⌥", "⌘", "K"])
-        for scheme in [ColorScheme.light, .dark] {
-            XCTAssertGreaterThan(ShortcutWarningStyle.textColor(for: scheme).contrastRatio(with: ShortcutWarningStyle.backgroundColor(for: scheme)), 4.5)
+        // System colours resolve under the drawing appearance; the app draws each scheme under its own.
+        for (scheme, look) in [(ColorScheme.light, NSAppearance.Name.aqua), (.dark, .darkAqua)] {
+            NSAppearance(named: look)!.performAsCurrentDrawingAppearance {
+                XCTAssertGreaterThan(ShortcutWarningStyle.textColor(for: scheme).contrastRatio(with: ShortcutWarningStyle.backgroundColor(for: scheme)), 4.5)
+            }
         }
         let folder = URL(fileURLWithPath: "/tmp/usage-shelf-keep-awake-shots", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

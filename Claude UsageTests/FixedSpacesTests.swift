@@ -126,11 +126,17 @@ final class FixedSpacesTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: FixedSpacesController.previousRearrangeKey) as? Bool, true)
     }
 
+    /// Xcode Cloud runs tests on a Mac without the repository, so source checks run only where the files are (GitHub, local).
+    private func sourceText(_ file: URL) throws -> String {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: file.path), "App source is not on this test Mac")
+        return try String(contentsOf: file)
+    }
+
     func testSettingsViewRefreshesFromTheLiveState() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Claude Usage/Views/Settings/App/AppSettingsView.swift")
-        let source = try String(contentsOf: file)
+        let source = try sourceText(file)
         XCTAssertTrue(source.contains(".onAppear { fixedSpaces.refresh() }"))
         XCTAssertTrue(source.contains("NSApplication.didBecomeActiveNotification"))
         XCTAssertTrue(source.contains("Timer.publish(every: 2"))
@@ -141,7 +147,7 @@ final class FixedSpacesTests: XCTestCase {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Claude Usage/FixedSpaces/FixedSpacesSystem.swift")
-        let source = try String(contentsOf: file)
+        let source = try sourceText(file)
         XCTAssertTrue(source.contains("com.apple.dock"))
         XCTAssertTrue(source.contains("mru-spaces"))
         XCTAssertTrue(source.contains("/usr/bin/killall"))
@@ -153,7 +159,7 @@ final class FixedSpacesTests: XCTestCase {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Claude Usage/Views/Settings/App/AppSettingsView.swift")
-        let source = try String(contentsOf: file)
+        let source = try sourceText(file)
         for text in ["Desktop Spaces", "Keep Spaces in a fixed order", "Stops macOS from rearranging your Spaces by recent use. The screen flickers briefly when this changes."] {
             XCTAssertTrue(source.contains("\"\(text)\""))
         }
@@ -167,7 +173,7 @@ final class FixedSpacesTests: XCTestCase {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Claude Usage/Views/Settings/App/AppSettingsView.swift")
-        let source = try String(contentsOf: file)
+        let source = try sourceText(file)
         XCTAssertTrue(source.contains("var body: some View {\n        VStack(alignment: .leading, spacing: DesignTokens.Spacing.section) {\n            if showHeader {\n                SettingsPageHeader"))
     }
 

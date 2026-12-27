@@ -12,7 +12,7 @@ final class CombinedRingsIconTests: XCTestCase {
     private func pixels(of image: NSImage) -> (width: Int, height: Int, data: [UInt8]) {
         let width = 48, height = 48
         var data = [UInt8](repeating: 0, count: width * height * 4)
-        let space = CGColorSpaceCreateDeviceRGB()
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
         data.withUnsafeMutableBytes { buffer in
             let ctx = CGContext(
                 data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -26,9 +26,15 @@ final class CombinedRingsIconTests: XCTestCase {
         return (width, height, data)
     }
 
-    private func isOrange(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> Bool {
-        a > 200 && r > 200 && g > 90 && g < 190 && b < 80
+    /// True when an opaque pixel is the given system colour as this Mac draws it. Xcode Cloud's
+    /// test Macs draw the high-contrast palette (darker green, teal, orange), so fixed numbers fail there.
+    private func matches(_ c: (UInt8, UInt8, UInt8, UInt8), _ color: NSColor) -> Bool {
+        guard c.3 > 200, let s = color.usingColorSpace(.sRGB) else { return false }
+        return [(c.0, s.redComponent), (c.1, s.greenComponent), (c.2, s.blueComponent)]
+            .allSatisfy { abs(Double($0.0) * 255 / Double(c.3) - Double($0.1) * 255) < 40 }  // pixels are premultiplied
     }
+
+    private func isOrange(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> Bool { matches((r, g, b, a), .systemOrange) }
 
     /// Alpha at a point given in icon points (24 x 24), measured from the bottom left.
     private func alpha(_ p: (width: Int, height: Int, data: [UInt8]), x: Double, y: Double) -> UInt8 {
@@ -45,15 +51,8 @@ final class CombinedRingsIconTests: XCTestCase {
         return (p.data[i], p.data[i + 1], p.data[i + 2], p.data[i + 3])
     }
 
-    /// systemGreen: green clearly strongest.
-    private func isGreen(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
-        c.3 > 200 && c.1 > 150 && Int(c.1) > Int(c.0) + 60 && Int(c.1) > Int(c.2) + 40
-    }
-
-    /// systemTeal: little red, strong green and blue.
-    private func isTeal(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
-        c.3 > 200 && c.0 < 140 && c.1 > 140 && c.2 > 160
-    }
+    private func isGreen(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool { matches(c, .systemGreen) }
+    private func isTeal(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool { matches(c, .systemTeal) }
 
     func testLowValuesAreGreenInsideTealOutside() {
         for dark in [true, false] {
@@ -90,10 +89,7 @@ final class CombinedRingsIconTests: XCTestCase {
         XCTAssertLessThan(alpha(p, x: 12, y: 12), 60, "center stays empty")
     }
 
-    /// systemRed: strong red, little green and blue.
-    private func isRed(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
-        c.3 > 200 && c.0 > 200 && c.1 < 90 && c.2 < 90
-    }
+    private func isRed(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool { matches(c, .systemRed) }
 
     private func isOrange(_ c: (UInt8, UInt8, UInt8, UInt8)) -> Bool { isOrange(c.0, c.1, c.2, c.3) }
 
