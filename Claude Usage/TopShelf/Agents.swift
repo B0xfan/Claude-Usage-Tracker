@@ -226,7 +226,8 @@ final class Agents {
         let oneOff = r.headers["x-claude-entrypoint"]?.hasPrefix("sdk") == true
         // A permission request or a question from one of John's chats holds the hook open until he answers in the shelf,
         // so Claude waits for him there instead of in the terminal. Helpers and background runs answer nothing.
-        let asksQuestion = event == "PreToolUse" && json["tool_name"] as? String == "AskUserQuestion"
+        // an older install posts questions from a hook that does not wait, so the terminal keeps those
+        let asksQuestion = event == "PreToolUse" && json["tool_name"] as? String == "AskUserQuestion" && r.headers["x-top-shelf-waits"] != nil
         if event == "PermissionRequest" || asksQuestion, !oneOff, Self.agentID(json) == nil {
             return ask(json, event: event, sessionID: id, now: now, oneOff: oneOff)
         }
@@ -557,7 +558,7 @@ final class Agents {
     static let hookCommand = #"curl -s -m 2 -o /dev/null -H @"$HOME/Library/Application Support/Top Shelf/agent-header" -H "X-Claude-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7823/event || true"#
     /// The permission hook waits for John's answer and prints it as Claude Code's decision. It gives up before the
     /// hook's own timeout, and prints nothing then, so Claude asks in the terminal as it always did.
-    static let approvalCommand = #"curl -s -m 570 -H @"$HOME/Library/Application Support/Top Shelf/agent-header" -H "X-Claude-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7823/event || true"#
+    static let approvalCommand = #"curl -s -m 570 -H @"$HOME/Library/Application Support/Top Shelf/agent-header" -H 'X-Top-Shelf-Waits: 1' -H "X-Claude-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7823/event || true"#
     static let marker = "127.0.0.1:7823/event"
 
     static func command(for event: String) -> String { waiting.contains(event) ? approvalCommand : hookCommand }

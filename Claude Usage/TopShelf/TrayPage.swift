@@ -164,7 +164,7 @@ struct SpeakerList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Play sound on").font(.system(size: 11, weight: .medium)).foregroundStyle(Color(white: 0.6)).padding(.horizontal, 8).padding(.bottom, 4)
-            ForEach(sound.devices) { d in
+            ScrollView { VStack(alignment: .leading, spacing: 2) { ForEach(sound.devices) { d in
                 Button { sound.choose(d); picked() } label: {
                     HStack(spacing: 10) {
                         Image(systemName: d.kind.symbol).frame(width: 18)
@@ -179,7 +179,8 @@ struct SpeakerList: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(d.id == sound.current ? .isSelected : [])
-            }
+            } } }
+            .frame(maxHeight: 120)
             if sound.devices.isEmpty { Text("No speakers found").font(.system(size: 12)).padding(8) }
         }
         .padding(8)

@@ -107,9 +107,8 @@ enum BuildAlert {
 
     /// The form the `shelf` command posts (curl --data-urlencode).
     static func parse(_ body: Data) -> Result? {
-        var c = URLComponents()
-        // curl writes a real "+" as %2B, so a bare "+" can only be a space
-        c.percentEncodedQuery = String(decoding: body, as: UTF8.self).replacingOccurrences(of: "+", with: "%20")
+        // curl writes a real "+" as %2B, so a bare "+" can only be a space; badly encoded text gives nil, never a crash
+        guard let c = URLComponents(string: "?" + String(decoding: body, as: UTF8.self).replacingOccurrences(of: "+", with: "%20")) else { return nil }
         var f: [String: String] = [:]
         for item in c.queryItems ?? [] where f[item.name] == nil { f[item.name] = item.value ?? "" }
         guard let command = f["command"], !command.isEmpty, let code = Int(f["code"] ?? "") else { return nil }

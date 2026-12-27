@@ -25,11 +25,17 @@ final class Lyrics {
         task?.cancel()
         guard live, let title, !title.isEmpty, let artist, !artist.isEmpty,
               let url = Self.url(title: title, artist: artist, album: album, duration: duration) else { return }
+        let loose = album == nil && duration == nil ? nil : Self.url(title: title, artist: artist, album: nil, duration: nil)
         task = Task { [weak self] in
-            guard let (data, answer) = try? await URLSession.shared.data(from: url),
-                  (answer as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled else { return }
-            let found = Self.parse(json: data)
-            await MainActor.run { if self?.key == k { self?.lines = found } }
+            var found: [Line] = []
+            for u in [url, loose].compactMap({ $0 }) where found.isEmpty && !Task.isCancelled {
+                if let (data, answer) = try? await URLSession.shared.data(from: u), (answer as? HTTPURLResponse)?.statusCode == 200 {
+                    found = Self.parse(json: data)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let lines = found
+            await MainActor.run { if self?.key == k { self?.lines = lines } }
         }
     }
 

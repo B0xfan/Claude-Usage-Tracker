@@ -582,15 +582,16 @@ extension SelfTest {
               ClipboardLibraryWindow.centered(NSSize(width: 1100, height: 680), in: NSRect(x: 0, y: 0, width: 1000, height: 600)).size == NSSize(width: 1000, height: 600))
     }
 
-    static func send(_ a: Agents, _ json: String, token: String? = nil, path: String = "/event") -> Agents.Handling {
+    /// `waits` adds the header the waiting hook command sends (Agents.approvalCommand).
+    static func send(_ a: Agents, _ json: String, token: String? = nil, path: String = "/event", waits: Bool = true) -> Agents.Handling {
         let body = Data(json.utf8)
-        let raw = "POST \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Top-Shelf-Token: \(token ?? a.token)\r\nContent-Length: \(body.count)\r\n\r\n"
+        let raw = "POST \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Top-Shelf-Token: \(token ?? a.token)\r\n\(waits ? "X-Top-Shelf-Waits: 1\r\n" : "")Content-Length: \(body.count)\r\n\r\n"
         guard case .complete(let req) = Agents.parse(Data(raw.utf8) + body) else { return .done(-1) }
         return a.handle(req, now: Date())
     }
 
-    static func post(_ a: Agents, _ json: String, token: String? = nil, path: String = "/event") -> Int {
-        switch send(a, json, token: token, path: path) {
+    static func post(_ a: Agents, _ json: String, token: String? = nil, path: String = "/event", waits: Bool = true) -> Int {
+        switch send(a, json, token: token, path: path, waits: waits) {
         case .done(let status): return status
         case .answer: return 200
         case .wait: return 202
@@ -740,6 +741,12 @@ extension SelfTest {
               && q.pending.isEmpty)
         check("question: a helper's question is left to the terminal",
               post(q, question.replacingOccurrences(of: "\"k1\"", with: "\"k4\",\"agent_id\":\"h9\"")) == 200 && q.pending.isEmpty)
+        check("question: one from an older hook that does not wait is left to the terminal",
+              post(q, question.replacingOccurrences(of: "\"k1\"", with: "\"k6\""), waits: false) == 200 && q.pending.isEmpty)
+        check("question: the waiting hook command marks itself", Agents.approvalCommand.contains("X-Top-Shelf-Waits: 1"))
+        // newer macOS repairs the stray space and % rather than refusing; either way the app must not stop
+        check("alerts: a badly encoded build post does not crash the app",
+              [nil, "a b%"].contains(BuildAlert.parse(Data("command=a b%&code=0".utf8))?.command))
         check("question: a permission prompt for the question tool is left to the terminal",
               post(q, #"{"session_id":"k5","hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","cwd":"/x/p","tool_input":{}}"#) == 200
               && q.pending.isEmpty)

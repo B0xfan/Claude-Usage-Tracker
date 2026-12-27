@@ -326,7 +326,7 @@ final class ShelfController {
         }) { monitors.append(m) }
 
         observe({ _ = model.isOpen; _ = model.collapsedSize; _ = model.openSize }) { [weak self] in self?.layout() }
-        observe({ _ = model.style; _ = model.hideWhenCovered }) { [weak self] in self?.updateCovered() }
+        observe({ _ = model.style; _ = model.hideWhenCovered; _ = model.isOpen; _ = model.alert }) { [weak self] in self?.updateCovered() }
         // while the floating pill is hidden it hears no pointer, so watch for the pointer reaching the top middle
         if let m = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] _ in self?.pointerMovedAnywhere() }) {
             monitors.append(m)
@@ -346,7 +346,7 @@ final class ShelfController {
     /// Where the island hangs from: the top of the screen for the notch, just under the menu bar when floating.
     private var islandTop: CGFloat {
         guard let s = screen else { return 0 }
-        return model.style == .floating ? s.frame.maxY - (s.frame.maxY - s.visibleFrame.maxY) - 6 : s.frame.maxY
+        return model.style == .floating ? s.visibleFrame.maxY - 6 : s.frame.maxY
     }
 
     private func layout() {
@@ -395,7 +395,8 @@ final class ShelfController {
     private var revealed = false
 
     private func updateCovered() {
-        let hide = model.style == .floating && model.hideWhenCovered && !model.isOpen && !revealed && !isFullscreen
+        if revealed && !model.isOpen && !notchRect.insetBy(dx: -20, dy: -6).contains(NSEvent.mouseLocation) { revealed = false }
+        let hide = model.style == .floating && model.hideWhenCovered && !model.isOpen && model.alert == nil && !revealed && !isFullscreen
             && Self.windowUnder(notchRect, screenTop: NSScreen.screens.first?.frame.maxY ?? 0)
         guard hide != hiddenByCover else { return }
         hiddenByCover = hide
