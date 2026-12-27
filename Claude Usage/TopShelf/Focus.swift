@@ -25,8 +25,8 @@ final class FocusTimer {
     private(set) var endsAt: Date?
     /// Seconds left in a paused phase; nil while running or stopped.
     private(set) var pausedLeft: TimeInterval?
-    /// A phase ended: (the phase that ended, the round it was in). The model shows the alert and pauses music.
-    @ObservationIgnored var onPhaseEnd: ((Phase, Int) -> Void)?
+    /// A phase ended. The model shows the alert and pauses music.
+    @ObservationIgnored var onPhaseEnd: ((Phase) -> Void)?
     @ObservationIgnored private var timer: Timer?
 
     var isRunning: Bool { endsAt != nil }
@@ -66,7 +66,7 @@ final class FocusTimer {
     }
 
     private func advance(now: Date) {
-        let ended = phase, inRound = round
+        let ended = phase
         let wasPaused = pausedLeft != nil
         pausedLeft = nil
         if phase == .work {
@@ -77,7 +77,7 @@ final class FocusTimer {
             reset()
         }
         if wasPaused, endsAt != nil { pause(now: now) }   // skipping while paused stays paused
-        onPhaseEnd?(ended, inRound)
+        onPhaseEnd?(ended)
     }
 
     private func tickEverySecond() {
@@ -85,8 +85,5 @@ final class FocusTimer {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
     }
 
-    static func clock(_ s: TimeInterval) -> String {
-        let n = Int(s.rounded(.up))
-        return String(format: "%d:%02d", n / 60, n % 60)
-    }
+    static func clock(_ s: TimeInterval) -> String { CallWatch.clock(s.rounded(.up)) }
 }

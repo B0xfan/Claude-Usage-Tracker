@@ -25,7 +25,8 @@ final class NowPlaying {
 
     enum Command: Int { case play = 0, pause = 1, toggle = 2, next = 4, previous = 5 }
 
-    private var input: FileHandle?
+    /// The helper's commands go here (tests read them from a pipe).
+    var input: FileHandle?
     private var buffer = Data()
     private var lastArt: String?
     private var quickFailures = 0

@@ -48,7 +48,11 @@ final class AddOns {
     /// The add-on shown on the island page when there are several.
     var selected: String?
     let folder: URL?
+    /// False while Settings hides the Add-ons page: then none runs.
+    @ObservationIgnored var enabled: () -> Bool = { true }
     @ObservationIgnored private var running: Set<String> = []
+    /// Buttons clicked while their add-on was running; they run right after.
+    @ObservationIgnored private var clicked: [String: [String]] = [:]
     @ObservationIgnored private var nextRun: [String: Date] = [:]
     @ObservationIgnored private var timer: Timer?
 
@@ -77,10 +81,10 @@ final class AddOns {
 
     /// Reads the add-ons folder again, keeping the cards already shown.
     func reload() {
-        guard let folder, let dirs = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) else { list = []; return }
+        guard let folder, let dirs = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { list = []; return }
         let old = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
-        list = dirs.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .compactMap { dir in
+        list = dirs
+            .compactMap { dir in   // anything without a plugin.json is no add-on; a link to a folder is fine
                 guard let data = try? Data(contentsOf: dir.appendingPathComponent("plugin.json")) else { return nil }
                 var a = Self.manifest(data, dir: dir)
                 a.card = old[a.id]?.card; a.updated = old[a.id]?.updated; a.problem = old[a.id]?.problem
@@ -119,7 +123,11 @@ final class AddOns {
 
     /// Runs an add-on (with a button's id when one was clicked) and keeps the card it prints.
     func run(_ a: AddOn, action: String? = nil) {
-        guard isOn(a), let command = a.command, !running.contains(a.id) else { return }
+        guard enabled(), isOn(a), let command = a.command else { return }
+        if running.contains(a.id) {
+            if let action { clicked[a.id, default: []].append(action) }
+            return
+        }
         running.insert(a.id)
         nextRun[a.id] = Date().addingTimeInterval(a.interval)
         let id = a.id, dir = a.dir, settings = a.settings
@@ -128,6 +136,7 @@ final class AddOns {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.running.remove(id)
+                let next = self.clicked.removeValue(forKey: id) ?? []
                 guard let i = self.list.firstIndex(where: { $0.id == id }) else { return }
                 switch result {
                 case .success(let out):
@@ -136,6 +145,7 @@ final class AddOns {
                     else { self.list[i].problem = "It printed no card" }
                 case .failure(let e): self.list[i].problem = e.message
                 }
+                for c in next { self.run(self.list[i], action: c) }   // the first starts, the rest wait for it
             }
         }
     }
@@ -143,7 +153,7 @@ final class AddOns {
     nonisolated struct RunError: Error { let message: String }
 
     /// Runs the command in the add-on's folder, without a shell; stopped after 10 seconds or 64 KB of output (Skylight's limits).
-    /// shortcut: only the program itself is stopped, not what it started; if that keeps its output open the card waits for it.
+    /// The Mac starts it as the head of its own process group, so stopping the group also stops what it started.
     nonisolated static func execute(_ command: [String], in dir: URL, id: String, settings: String, action: String?) -> Result<Data, RunError> {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")   // finds the program on PATH, or in the folder for "./run.sh"
@@ -161,17 +171,26 @@ final class AddOns {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return .failure(RunError(message: "Could not start \(command[0])")) }
-        let stop = DispatchWorkItem { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: stop)
-        var data = Data()
-        let reader = out.fileHandleForReading
-        while let chunk = try? reader.read(upToCount: 16384), !chunk.isEmpty {
-            data.append(chunk)
-            if data.count > 65536 { p.terminate(); return .failure(RunError(message: "It printed more than 64 KB")) }
+        let deadline = Date().addingTimeInterval(10)
+        let output = out.fileHandleForReading.fileDescriptor
+        var data = Data(), chunk = [UInt8](repeating: 0, count: 16384), problem: String?
+        // waits for output only until the limit: a program it started can hold the output open after it ended
+        while problem == nil {
+            var ready = pollfd(fd: output, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, Int32(max(0, deadline.timeIntervalSinceNow * 1000))) > 0 else { problem = "It took more than 10 seconds"; break }
+            let n = read(output, &chunk, chunk.count)
+            if n <= 0 { break }
+            data.append(contentsOf: chunk.prefix(n))
+            if data.count > 65536 { problem = "It printed more than 64 KB" }
         }
-        p.waitUntilExit()
-        stop.cancel()
-        if p.terminationReason == .uncaughtSignal { return .failure(RunError(message: "It crashed, or took more than 10 seconds")) }
+        while problem == nil, p.isRunning {   // it closed its output but goes on
+            if Date() > deadline { problem = "It took more than 10 seconds" } else { usleep(10_000) }
+        }
+        if let problem {
+            kill(-p.processIdentifier, SIGKILL)
+            return .failure(RunError(message: problem))
+        }
+        if p.terminationReason == .uncaughtSignal { return .failure(RunError(message: "It crashed")) }
         return p.terminationStatus == 0 ? .success(data) : .failure(RunError(message: "Ended with error \(p.terminationStatus)"))
     }
 

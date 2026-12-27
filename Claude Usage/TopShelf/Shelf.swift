@@ -101,7 +101,7 @@ final class ShelfModel {
     }
     /// Pages John can take off the island's button bar.
     var showFocus: Bool = TopShelfDefaults.store.object(forKey: "showFocus") as? Bool ?? true {
-        didSet { TopShelfDefaults.store.set(showFocus, forKey: "showFocus") }
+        didSet { TopShelfDefaults.store.set(showFocus, forKey: "showFocus"); if !showFocus { resetFocus() } }   // its buttons go with the page
     }
     var showMemory: Bool = TopShelfDefaults.store.object(forKey: "showMemory") as? Bool ?? true {
         didSet { TopShelfDefaults.store.set(showMemory, forKey: "showMemory") }
@@ -123,7 +123,7 @@ final class ShelfModel {
     @ObservationIgnored private var alertWork: DispatchWorkItem?
     static var alertSeconds: TimeInterval = 4.5
     func show(_ a: IslandAlert, for seconds: TimeInterval? = nil) {
-        if focus.inWork && a.kind != .focus { return }   // nothing else breaks into a work round
+        if focus.inWork && a.kind != .focus && a.kind != .battery { return }   // nothing else breaks into a work round
         alert = a
         alertWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.alert = nil }
@@ -186,9 +186,10 @@ final class ShelfModel {
         calls.onChange = { [weak self] on in
             if on { self?.sendPetHome() } else if self?.page == .call { self?.page = .tray }
         }
+        addOns.enabled = { [weak self] in self?.showAddOns ?? false }
         bluetooth.onAlert = { [weak self] a in self?.show(a) }
         bluetooth.enabled = { [weak self] in self?.deviceAlerts ?? false }
-        focus.onPhaseEnd = { [weak self] ended, _ in self?.focusPhaseEnded(ended) }
+        focus.onPhaseEnd = { [weak self] ended in self?.focusPhaseEnded(ended) }
         if live {
             battery.start()
             bluetooth.start()
@@ -253,8 +254,9 @@ final class ShelfModel {
         }
     }
 
+    /// Never into a call: there the music stays paused. `isPlaying` is not asked, as the player reports a pause late.
     private func resumeMusic() {
-        if focusPausedMusic && !music.isPlaying { music.send(.play) }
+        if focusPausedMusic && calls.call == nil { music.send(.play) }
         focusPausedMusic = false
     }
 
@@ -303,7 +305,7 @@ final class ShelfModel {
     var showsMusic: Bool { music.isPlaying && music.hasTrack }
     var hasBanners: Bool { showsMusic || agents.activeState != nil }
     /// Small signs beside them: a call and the focus time on the left, memory and the pet on the right.
-    enum Sign: CGFloat, CaseIterable { case call = 62, focus = 40, memory = 48, pet = 28 }   // widths, with room for "1:02:04" and "100%"
+    enum Sign: CGFloat, CaseIterable { case call = 62, focus = 50, memory = 48, pet = 28 }   // widths, with room for "1:02:04" and "100%"
     var signs: [Sign] {
         Sign.allCases.filter { s in
             switch s {
