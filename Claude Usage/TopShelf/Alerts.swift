@@ -3,11 +3,16 @@ import IOKit.ps
 
 /// A short alert that drops out of the closed island for a few seconds: a build finishing, a low battery, the charger.
 struct IslandAlert: Equatable {
-    enum Kind: Equatable { case passed, failed, battery, plugged, unplugged }
+    enum Kind: Equatable { case passed, failed, battery, plugged, unplugged, device, focus, pet }
+    struct Level: Equatable { var label: String; var percent: Int }
     var kind: Kind
     var title: String
     var status: String
     var big: String
+    /// Earbuds: left, right and case, shown in place of `big`.
+    var levels: [Level] = []
+    /// A picture other than the kind's own.
+    var symbol: String?
 }
 
 /// Watches the battery and tells the island when it runs low or the charger goes in or out. Macs without a battery stay quiet.

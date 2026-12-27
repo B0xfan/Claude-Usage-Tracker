@@ -60,11 +60,11 @@ final class SoundOutput {
 
     // MARK: Core Audio
 
-    private static func address(_ s: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    static func address(_ s: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: s, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
 
-    private static func get<T>(_ obj: AudioObjectID, _ s: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> T? {
+    static func get<T>(_ obj: AudioObjectID, _ s: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> T? {
         var a = address(s, scope: scope)
         var size = UInt32(MemoryLayout<T>.size)
         let p = UnsafeMutablePointer<T>.allocate(capacity: 1)

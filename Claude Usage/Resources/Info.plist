@@ -26,6 +26,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Usage Shelf shows the battery of your earbuds when they connect.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Usage Shelf shows your next event beside the notch.</string>
 	<key>NSLocationUsageDescription</key>
