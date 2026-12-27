@@ -52,6 +52,11 @@ final class TopShelfTests: XCTestCase {
     func testScreenshots() async throws { try await ScreenshotChecks.run() }
     func testAgents() { SelfTest.agentsTests() }
     func testListener() { SelfTest.listenerTest() }
+    func testCallsAndDevices() { SelfTest.deviceTests() }
+    func testFocusTimer() { SelfTest.focusTests() }
+    func testPet() { SelfTest.petTests() }
+    func testAddOns() { SelfTest.addOnTests() }
+    func testIslandPagesAndSigns() { SelfTest.pagesTests() }
 
     // MARK: starburst (Agent Monitor's agent-pulse)
 
@@ -150,6 +155,207 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    static func deviceTests() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let c = CallWatch(live: false)
+        var changes: [Bool] = []
+        c.onChange = { changes.append($0) }
+        c.toggleMute()
+        check("calls: no mute without a call", !c.muted)
+        c.update(app: "/Applications/FaceTime.app", now: t)
+        c.update(app: "/Applications/FaceTime.app", now: t.addingTimeInterval(60))
+        check("calls: the call keeps its first time", c.call == CallWatch.Call(app: "FaceTime", path: "/Applications/FaceTime.app", since: t))
+        c.toggleMute()
+        check("calls: mute", c.muted)
+        c.update(app: nil)
+        check("calls: the end clears the call and the mute, and each change is told once", c.call == nil && !c.muted && changes == [true, false])
+        check("calls: the clock, with hours when needed", CallWatch.clock(724) == "12:04" && CallWatch.clock(3724) == "1:02:04")
+        check("calls: a helper counts as its app, the system does not count",
+              appOf("/Applications/Zoom.app/Contents/Helpers/A.app/Contents/MacOS/A") == "/Applications/Zoom.app"
+              && CallWatch.isSystem("/usr/libexec/x") && !CallWatch.isSystem("/System/Applications/FaceTime.app"))
+
+        let buds = BluetoothWatch.levels(raw: { ["batteryPercentLeft": 82, "batteryPercentRight": 80, "batteryPercentCase": 0, "batteryPercentSingle": 50][$0] })
+        check("earbuds: left and right are read, a case that does not say (0) is left out",
+              buds == [.init(label: "Left", percent: 82), .init(label: "Right", percent: 80)])
+        check("earbuds: another device gives one level, or none",
+              BluetoothWatch.levels(raw: { $0 == "batteryPercentSingle" ? 50 : nil }) == [.init(label: "Battery", percent: 50)]
+              && BluetoothWatch.levels(raw: { _ in 255 }).isEmpty)
+        check("earbuds: one level is the big number, several are rings",
+              BluetoothWatch.alert(name: "Mouse", levels: [.init(label: "Battery", percent: 50)]).big == "50%"
+              && BluetoothWatch.alert(name: "AirPods Pro", levels: buds).levels == buds)
+
+        let m = MemoryWatch(live: false)
+        check("memory sign: quiet on a normal day, unless set to always", !m.shows(.whenLow) && m.shows(.always) && !m.shows(.never))
+        m.pressure = 2
+        check("memory sign: shows when the Mac says memory is low, never when switched off", m.shows(.whenLow) && !m.shows(.never))
+        check("memory: helpers add to their app, largest first",
+              MemoryWatch.largest([("/A.app", 5), ("/B.app", 7), ("/A.app", 4)], count: 1) == [.init(path: "/A.app", name: "A", bytes: 9)])
+    }
+
+    static func focusTests() {
+        let m = ShelfModel(), f = m.focus
+        let t = Date()
+        check("focus: 25 and 5 minutes to start with", f.workMinutes == 25 && f.breakMinutes == 5 && f.pauseMusic && !f.isOn)
+        m.music.apply(["title": "Song", "playing": true])
+        f.start(now: t)
+        check("focus: a round runs", f.inWork && f.round == 1 && f.left(at: t) == 1500)
+        m.show(IslandAlert(kind: .plugged, title: "Charging", status: "", big: ""))
+        check("focus: other alerts stay quiet in a work round", m.alert == nil)
+        f.pause(now: t.addingTimeInterval(300))
+        check("focus: paused keeps the time left", f.isOn && !f.isRunning && f.left() == 1200)
+        f.start(now: t)
+        f.tick(now: t.addingTimeInterval(1199))
+        check("focus: not over a second early", f.phase == .work)
+        f.tick(now: t.addingTimeInterval(1200))
+        check("focus: the break begins, with its alert and the music paused",
+              f.phase == .rest && m.focusPausedMusic && m.alert?.title == "Break time" && m.alert?.status == "Music paused")
+        m.music.apply(["title": "Song", "playing": false])
+        f.skip(now: t)
+        check("focus: back to work, music on again", f.phase == .work && f.round == 2 && !m.focusPausedMusic && m.alert?.title == "Back to work")
+        for _ in 0..<5 { f.skip(now: t) }
+        check("focus: round four's break is the last", f.phase == .rest && f.round == 4)
+        f.skip(now: t)
+        check("focus: then it stops and says so", !f.isOn && m.alert?.title == "Focus done")
+        f.pauseMusic = false; f.workMinutes = 50
+        let again = FocusTimer()
+        check("focus: settings are kept", !again.pauseMusic && again.workMinutes == 50)
+        m.music.apply(["title": "Song", "playing": true])
+        f.start(now: t); f.skip(now: t)
+        check("focus: the music switch off leaves the music alone", !m.focusPausedMusic)
+        m.resetFocus(); m.dismissAlert()
+    }
+
+    static func petTests() {
+        let art = PetArt.shared
+        check("pet: eleven animals, each with its moods and two games", art.animals.count == 11 && art.animals.allSatisfy { a in
+            a.games.count == 2 && ["asleep", "awake", "dance", "cheer", "sulk"].allSatisfy { a.scenes[$0]?.isEmpty == false }
+        })
+        let dots = PetArt.columns * PetArt.rows
+        for a in art.animals {
+            let steps: [PetArt.Step] = a.scenes.values.flatMap { $0 }
+            check("pet: every drawing of the \(a.name) is whole", (a.frames + a.toys).allSatisfy { $0.count == dots })
+            check("pet: every step of the \(a.name) points at a drawing that is there",
+                  steps.allSatisfy { a.frames.indices.contains($0.frame) && ($0.toy < 0 || a.toys.indices.contains($0.toy)) })
+        }
+        let steps = [PetArt.Step(time: 10, frame: 0, toy: -1, toyX: 0, toyY: 0), .init(time: 20, frame: 1, toy: -1, toyX: 0, toyY: 0)]
+        check("pet: scenes begin again, falling asleep does not",
+              PetArt.step(steps, at: 0.05)?.frame == 0 && PetArt.step(steps, at: 0.15)?.frame == 1 && PetArt.step(steps, at: 0.35)?.frame == 0
+              && PetArt.step(steps, at: 0.35, once: true)?.frame == 1)
+
+        let m = ShelfModel()
+        let later = Date().addingTimeInterval(46 * 60)
+        m.petCheck(now: later)
+        check("pet: none until one is chosen", m.alert == nil && m.collapsedSize.width == m.geometry.notchWidth)
+        m.pet.animal = "Otter"; m.pet.name = "Mango"
+        m.petCheck(now: Date().addingTimeInterval(44 * 60))
+        check("pet: not before 45 minutes", m.alert == nil)
+        m.calls.update(app: "/Applications/FaceTime.app"); m.petCheck(now: later)
+        check("pet: never in a call", m.alert == nil)
+        m.calls.update(app: nil)
+        m.focus.start(); m.petCheck(now: later)
+        check("pet: never in a focus round", m.alert == nil)
+        m.focus.reset()
+        m.isFullscreen = true; m.petCheck(now: later)
+        check("pet: never over a fullscreen app", m.alert == nil)
+        m.isFullscreen = false
+        m.open(.files); m.petCheck(now: later)
+        check("pet: never while the island is open", m.alert == nil)
+        m.close()
+        m.pet.popUps = false; m.petCheck(now: later)
+        check("pet: never when switched off", m.alert == nil)
+        m.pet.popUps = true; m.petCheck(now: later)
+        check("pet: says hi by name, with one of its games",
+              m.alert?.kind == .pet && m.alert?.title == "Mango" && art.animal("Otter")?.games.contains(m.pet.game ?? "") == true)
+        m.calls.update(app: "/Applications/FaceTime.app")
+        check("pet: a call that begins sends it home", m.alert == nil)
+        m.calls.update(app: nil)
+        m.petCheck(now: later.addingTimeInterval(60))
+        check("pet: and it waits its time again", m.alert == nil)
+        check("pet: stays as long as its game", m.pet.startPopUp(now: later) == PetArt.seconds(art.animal("Otter")!.scenes[m.pet.game!]!))
+
+        check("pet: sleeps, wakes and dances", m.pet.mood(music: false, busy: false) == .asleep && m.pet.mood(music: false, busy: true) == .awake
+              && m.pet.mood(music: true, busy: true) == .dance)
+        m.agents.onBuild?(.init(command: "npm test", code: 1, seconds: 3, folder: "x"))
+        check("pet: sulks when a build fails", m.pet.mood(music: true, busy: true) == .sulk)
+        m.agents.onBuild?(.init(command: "npm test", code: 0, seconds: 3, folder: "x"))
+        check("pet: cheers when one passes", m.pet.mood(music: true, busy: true) == .cheer)
+        m.dismissAlert()
+    }
+
+    /// An add-ons folder with one add-on that prints `card`.
+    static func addOn(in folder: URL, _ id: String, command: [String], interval: Int = 60) {
+        let dir = folder.appendingPathComponent(id)
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try! JSONSerialization.data(withJSONObject: ["name": id.capitalized, "command": command, "interval": interval]).write(to: dir.appendingPathComponent("plugin.json"))
+    }
+
+    static func addOnTests() {
+        let d = tempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        func manifest(_ json: String) -> AddOns.AddOn { AddOns.manifest(Data(json.utf8), dir: d.appendingPathComponent("store")) }
+        let a = manifest(#"{"name":"Store","command":{"windows":["python"],"macos":["python3","my file.py"]},"interval":1,"settings":[{"id":"days","type":"number","default":3},{"id":"key","type":"secret","default":"x"}]}"#)
+        check("add-ons: name, the Mac's own command, the shortest interval, settings without secrets",
+              a.name == "Store" && a.command == ["python3", "my file.py"] && a.interval == 5 && a.settings == #"{"days":3}"#)
+        check("add-ons: the command is shown exactly", AddOns.shown(a.command!) == #"python3 "my file.py""#)
+        let b = manifest(#"{"command":{"windows":["python"]}}"#)
+        check("add-ons: none for the Mac, the folder's name, once a minute", b.command == nil && b.name == "store" && b.interval == 60)
+        check("add-ons: a broken plugin.json has no command", manifest("oops").command == nil)
+        let c = AddOns.card(Data(##"{"title":"3 sales","color":"#30d158","icon":"star","boxes":[{"value":"12","label":"Week"}],"actions":[{"id":"o","label":"Open"}],"live":true}"##.utf8))
+        check("add-ons: a card is read, unknown fields ignored", c?.title == "3 sales" && c?.symbol == "star.fill" && c?.boxes?.first?.value == "12" && c?.actions?.first?.id == "o")
+        check("add-ons: anything else is no card", AddOns.card(Data("hello".utf8)) == nil && AddOns.card(Data()) == nil)
+
+        addOn(in: d, "store", command: ["/bin/sh", "-c", #"echo "{\"title\":\"$SKYLIGHT_PLUGIN_ID $SKYLIGHT_ACTION\"}""#])
+        let list = AddOns(folder: d, live: false)
+        list.reload()
+        check("add-ons: found, and off until turned on", list.list.map(\.id) == ["store"] && !list.anyOn && list.shown.isEmpty)
+        list.setOn(list.list[0], true)
+        wait(8) { list.list[0].card != nil }
+        check("add-ons: turned on, it runs and its card shows", list.anyOn && list.shown.first?.card?.title == "store ")
+        list.run(list.list[0], action: "go")
+        wait(8) { list.list[0].card?.title == "store go" }
+        check("add-ons: a button's id reaches the program", list.list[0].card?.title == "store go")
+        check("add-ons: stays on after a relaunch", { let l = AddOns(folder: d, live: false); l.reload(); return l.anyOn }())
+        addOn(in: d, "store", command: ["/bin/sh", "other.sh"])
+        list.reload()
+        check("add-ons: a changed command turns it off again", !list.anyOn)
+        check("add-ons: a program that fails says so", { if case .failure = AddOns.execute(["/usr/bin/false"], in: d, id: "x", settings: "{}", action: nil) { return true }; return false }())
+    }
+
+    static func pagesTests() {
+        let d = tempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        let m = ShelfModel(folder: d)
+        let usual: [Page] = [.tray, .calendar, .files, .clipboard, .agents]
+        check("pages: Focus and Memory join, Call and Add-ons wait for a reason", m.pages == usual + [.focus, .memory])
+        m.showFocus = false; m.showMemory = false
+        check("pages: Settings hides them", m.pages == usual && ShelfModel().pages == usual)
+        addOn(in: d.appendingPathComponent("add-ons"), "store", command: ["/usr/bin/true"])
+        m.addOns.reload()
+        check("pages: an add-on that is off brings no page", m.pages == usual)
+        m.addOns.setOn(m.addOns.list[0], true)
+        check("pages: one that is on does", m.pages == usual + [.addOns])
+        m.showAddOns = false
+        check("pages: unless Settings hides it", m.pages == usual)
+
+        let bare = m.geometry.notchWidth
+        check("signs: none, so exactly the notch", m.collapsedSize.width == bare)
+        m.calls.update(app: "/Applications/FaceTime.app")
+        let withCall = m.collapsedSize.width
+        m.focus.start()
+        check("signs: a call and the focus time widen the island", m.leftSigns == [.call, .focus] && withCall > bare && m.collapsedSize.width > withCall)
+        m.memorySign = .always; m.pet.animal = "Fox"
+        check("signs: memory and the pet sit on the right", m.rightSigns == [.memory, .pet])
+        m.style = .floating
+        let floating = m.collapsedSize.width
+        m.pet.animal = nil
+        check("signs: the floating pill makes room too", floating > m.collapsedSize.width && m.collapsedSize.height == 36)
+        m.focus.reset()
+        check("pages: Call shows in a call, and a click opens it", m.pages.first == .call && m.clickPage == .call && m.homePage == .call)
+        m.open(.call)
+        m.calls.update(app: nil)
+        check("pages: when the call ends its page gives way to Music", m.page == .tray && !m.pages.contains(.call) && m.clickPage == .tray)
+        m.calls.update(app: "/Applications/FaceTime.app"); m.callsOn = false
+        check("calls: the switch off ends it at once", m.calls.call == nil)
+    }
+
     static func musicTests() {
         let m = NowPlaying(resources: nil)
         let png = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { r in NSColor.red.setFill(); r.fill(); return true }
@@ -967,9 +1173,9 @@ final class SettingsPagesPictureTests: XCTestCase {
         let pages: [SettingsSection] = [.shelf, .screenshots, .claudeCode, .menuBar, .shortcuts, .manageProfiles, .appSettings]
         for section in pages {
             for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-                let host = NSHostingView(rootView: SettingsPageContent(section: section, model: m).frame(width: 530, height: 1400))
+                let host = NSHostingView(rootView: SettingsPageContent(section: section, model: m).frame(width: 530, height: 2600))
                 host.appearance = NSAppearance(named: appearance)
-                host.frame = NSRect(x: 0, y: 0, width: 530, height: 1400)
+                host.frame = NSRect(x: 0, y: 0, width: 530, height: 2600)
                 host.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.3))
                 host.layoutSubtreeIfNeeded()
@@ -977,6 +1183,47 @@ final class SettingsPagesPictureTests: XCTestCase {
                 host.cacheDisplay(in: host.bounds, to: rep)
                 try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("page-\(section.rawValue)-\(look).png"))
             }
+        }
+
+        // The island itself: every page open, then the closed pill and the new alerts in both styles.
+        SelfTest.addOn(in: pics.appendingPathComponent("add-ons"), "store",
+                       command: ["/bin/echo", #"{"title":"3 sales today","text":"$89.97, last one at 4:52 PM","boxes":[{"value":"12","label":"This week"},{"value":"2","label":"Refunds"},{"value":"41","label":"Visitors"}]}"#])
+        m.addOns.reload()
+        m.addOns.setOn(try XCTUnwrap(m.addOns.list.first), true)
+        SelfTest.wait(8) { m.addOns.list.first?.card != nil }
+        m.calls.update(app: "/System/Applications/FaceTime.app", now: Date().addingTimeInterval(-724))
+        m.memory.total = 8 << 30; m.memory.used = 7 << 30; m.memory.pressure = 2
+        m.memory.top = MemoryWatch.largest([("/Obsidian.app", 1_900_000_000), ("/Dia.app", 1_500_000_000), ("/Claude.app", 1_000_000_000), ("/Terminal.app", 600_000_000)])
+        m.pet.animal = "Capybara"; m.pet.name = "Mango"
+        m.focus.start()
+        func shoot(_ file: String) throws {
+            let size = m.isOpen ? m.openSize : m.collapsedSize
+            let host = NSHostingView(rootView: ShelfView(model: m).frame(width: size.width, height: size.height))
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent(file))
+        }
+        XCTAssertEqual(m.pages, Page.allCases)
+        for p in m.pages { m.open(p); try shoot("island-\(p).png") }
+        m.close()
+        for style in ShelfModel.Style.allCases {
+            m.style = style
+            try shoot("island-closed-\(style.rawValue).png")
+        }
+        m.resetFocus(); m.calls.update(app: nil)
+        for style in ShelfModel.Style.allCases {
+            m.style = style
+            m.show(BluetoothWatch.alert(name: "AirPods Pro", levels: [.init(label: "Left", percent: 82), .init(label: "Right", percent: 80), .init(label: "Case", percent: 64)]))
+            try shoot("island-earbuds-\(style.rawValue).png")
+            m.show(IslandAlert(kind: .passed, title: "npm test", status: "Passed", big: "0:42"))
+            try shoot("island-build-\(style.rawValue).png")
+            m.show(IslandAlert(kind: .pet, title: m.pet.displayName, status: "says hi", big: ""), for: m.pet.startPopUp())
+            try shoot("island-pet-\(style.rawValue).png")
+            m.dismissAlert()
         }
     }
 }
@@ -1043,6 +1290,6 @@ final class ClipboardLibraryPictureTests: XCTestCase {
         }
         try shoot(ClipboardLibraryView(model: m), NSSize(width: 1100, height: 680), "clipboard-library.png")
         try shoot(ClipboardPage(model: m).padding(10).background(Color.black), NSSize(width: 640, height: 300), "shelf-clipboard-page.png")
-        try shoot(TopShelfSettingsView(model: m), NSSize(width: 530, height: 1500), "settings-full-dark.png")
+        try shoot(TopShelfSettingsView(model: m), NSSize(width: 530, height: 2600), "settings-full-dark.png")
     }
 }
