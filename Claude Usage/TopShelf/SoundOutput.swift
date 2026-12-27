@@ -46,18 +46,13 @@ final class SoundOutput {
 
     func setVolume(_ v: Float) {
         guard live, current != 0 else { return }
-        var value = min(max(v, 0), 1)
-        var a = Self.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: kAudioDevicePropertyScopeOutput)
-        if AudioObjectSetPropertyData(current, &a, 0, nil, UInt32(MemoryLayout<Float32>.size), &value) == noErr { volume = value }
+        let value = min(max(v, 0), 1)
+        if Self.set(current, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, value, scope: kAudioDevicePropertyScopeOutput) { volume = value }
     }
 
     func choose(_ d: Device) {
         guard live else { return }
-        var id = d.id
-        var a = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
-        if AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &id) == noErr {
-            refresh()
-        }
+        if Self.set(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, d.id) { refresh() }
     }
 
     // MARK: Core Audio
@@ -74,6 +69,21 @@ final class SoundOutput {
         return AudioObjectGetPropertyData(obj, &a, 0, nil, &size, p) == noErr ? p.pointee : nil
     }
 
+    static func set<T>(_ obj: AudioObjectID, _ s: AudioObjectPropertySelector, _ value: T, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> Bool {
+        var a = address(s, scope: scope)
+        var v = value
+        return AudioObjectSetPropertyData(obj, &a, 0, nil, UInt32(MemoryLayout<T>.size), &v) == noErr
+    }
+
+    /// A property that lists audio objects (devices, processes, streams); empty when there are none or it cannot be read.
+    static func list(_ obj: AudioObjectID, _ s: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var a = address(s, scope: scope)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(obj, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        return AudioObjectGetPropertyData(obj, &a, 0, nil, &size, &ids) == noErr ? ids : []
+    }
+
     private static func volume(of id: AudioDeviceID) -> Float? {
         guard id != 0 else { return nil }
         var a = address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: kAudioDevicePropertyScopeOutput)
@@ -82,17 +92,9 @@ final class SoundOutput {
     }
 
     private static func outputDevices() -> [Device] {
-        var a = address(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        let sys = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(sys, &a, 0, nil, &size) == noErr else { return [] }
-        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(sys, &a, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
+        list(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices).compactMap { id in
             // only devices that play sound, and not the hidden ones apps make for themselves
-            var streams = address(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput)
-            var n: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &n) == noErr, n > 0 else { return nil }
+            guard !list(id, kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput).isEmpty else { return nil }
             if let hidden: UInt32 = get(id, kAudioDevicePropertyIsHidden), hidden != 0 { return nil }
             var nameAddr = address(kAudioObjectPropertyName)
             var name: Unmanaged<CFString>?
