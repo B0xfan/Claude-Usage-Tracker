@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum Page: String, CaseIterable { case tray = "Music", calendar = "Calendar", files = "Files", clipboard = "Clipboard", agents = "Claude chats" }
+enum Page: String, CaseIterable { case call = "Call", tray = "Music", calendar = "Calendar", files = "Files", clipboard = "Clipboard", agents = "Claude chats", focus = "Focus", memory = "Memory", addOns = "Add-ons" }
 
 @Observable
 final class ShelfModel {
@@ -99,16 +99,36 @@ final class ShelfModel {
     var buildAlerts: Bool = TopShelfDefaults.store.object(forKey: "buildAlerts") as? Bool ?? true {
         didSet { TopShelfDefaults.store.set(buildAlerts, forKey: "buildAlerts") }
     }
+    /// Pages John can take off the island's button bar.
+    var showFocus: Bool = TopShelfDefaults.store.object(forKey: "showFocus") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(showFocus, forKey: "showFocus") }
+    }
+    var showMemory: Bool = TopShelfDefaults.store.object(forKey: "showMemory") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(showMemory, forKey: "showMemory") }
+    }
+    var showAddOns: Bool = TopShelfDefaults.store.object(forKey: "showAddOns") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(showAddOns, forKey: "showAddOns") }
+    }
+    var callsOn: Bool = TopShelfDefaults.store.object(forKey: "callsOn") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(callsOn, forKey: "callsOn"); if !callsOn { calls.update(app: nil) } }
+    }
+    var deviceAlerts: Bool = TopShelfDefaults.store.object(forKey: "deviceAlerts") as? Bool ?? true {
+        didSet { TopShelfDefaults.store.set(deviceAlerts, forKey: "deviceAlerts") }
+    }
+    var memorySign: MemoryWatch.Chip = MemoryWatch.Chip(rawValue: TopShelfDefaults.store.string(forKey: "memorySign") ?? "") ?? .whenLow {
+        didSet { TopShelfDefaults.store.set(memorySign.rawValue, forKey: "memorySign") }
+    }
     /// The alert on show, for a few seconds; a newer one replaces it.
     private(set) var alert: IslandAlert?
     @ObservationIgnored private var alertWork: DispatchWorkItem?
     static var alertSeconds: TimeInterval = 4.5
-    func show(_ a: IslandAlert) {
+    func show(_ a: IslandAlert, for seconds: TimeInterval? = nil) {
+        if focus.inWork && a.kind != .focus { return }   // nothing else breaks into a work round
         alert = a
         alertWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.alert = nil }
         alertWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.alertSeconds, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? Self.alertSeconds), execute: work)
     }
     func dismissAlert() { alertWork?.cancel(); alert = nil }
     var geometry = ShelfNotchGeometry(screenWidth: 1512, leftWidth: 662, rightWidth: 662, topInset: 32, menuBarHeight: 32)
@@ -121,6 +141,15 @@ final class ShelfModel {
     let screenshots: Screenshots
     let agents: Agents
     let battery: BatteryWatch
+    let calls: CallWatch
+    let bluetooth = BluetoothWatch()
+    let memory: MemoryWatch
+    let focus = FocusTimer()
+    let pet = Pet()
+    let addOns: AddOns
+    /// An app covers the whole screen, so the island is hidden (set by the window).
+    @ObservationIgnored var isFullscreen = false
+    @ObservationIgnored private var petTimer: Timer?
 
     /// `live` starts the system services; the self-test and pictures use a quiet model.
     init(live: Bool = false, folder: URL? = nil) {
@@ -134,6 +163,9 @@ final class ShelfModel {
         screenshots = Screenshots(live: live)
         agents = Agents(dir: dir, live: live)
         battery = BatteryWatch(live: false)   // started below, once its settings can be read
+        calls = CallWatch(live: live)
+        memory = MemoryWatch(live: live)
+        addOns = AddOns(folder: dir?.appendingPathComponent("add-ons", isDirectory: true), live: live)
         if live {
             clipboard.shrinkLevel = { [weak self] in self?.screenshots.copiedLevel }
             agents.onSound = { [weak self] s in self?.soundFile(s).map(AlertSounds.play) }
@@ -142,11 +174,26 @@ final class ShelfModel {
                 if AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) { Self.postPasteKeys() }
             }
         }
-        agents.onBuild = { [weak self] r in if self?.buildAlerts == true { self?.show(BuildAlert.alert(r)) } }
+        agents.onBuild = { [weak self] r in
+            guard let self, self.buildAlerts else { return }
+            self.pet.react(passed: r.code == 0)
+            self.show(BuildAlert.alert(r))
+        }
         battery.onAlert = { [weak self] a in self?.show(a) }
         battery.lowOn = { [weak self] in self?.lowBatteryAlert ?? false }
         battery.plugOn = { [weak self] in self?.plugAlert ?? false }
-        if live { battery.start() }
+        calls.enabled = { [weak self] in self?.callsOn ?? false }
+        calls.onChange = { [weak self] on in
+            if on { self?.sendPetHome() } else if self?.page == .call { self?.page = .tray }
+        }
+        bluetooth.onAlert = { [weak self] a in self?.show(a) }
+        bluetooth.enabled = { [weak self] in self?.deviceAlerts ?? false }
+        focus.onPhaseEnd = { [weak self] ended, _ in self?.focusPhaseEnded(ended) }
+        if live {
+            battery.start()
+            bluetooth.start()
+            petTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.petCheck() }
+        }
         agents.onApproval = { [weak self] in
             // a request arrived: put it in front of John, on the page he is already looking at or by opening the shelf
             guard let self, self.openForApproval else { return }
@@ -164,10 +211,68 @@ final class ShelfModel {
 
     func open(_ p: Page, byHover: Bool = false) {
         page = p; openedByHover = byHover; isOpen = true
+        sendPetHome()
         clipboard.selectedID = nil
         files.prune()   // expiry is checked whenever the shelf opens, so nothing old is ever shown
     }
     func close() { isOpen = false }
+
+    /// The pages on the button bar now: Call only during one, Add-ons once one is turned on.
+    var pages: [Page] {
+        Page.allCases.filter { p in
+            switch p {
+            case .call: calls.call != nil
+            case .focus: showFocus
+            case .memory: showMemory
+            case .addOns: showAddOns && addOns.anyOn
+            default: true
+            }
+        }
+    }
+    /// Where hovering opens the island.
+    var homePage: Page { calls.call != nil ? .call : .tray }
+    /// Where a click on the closed island goes: the call, then a chat that waits for John.
+    var clickPage: Page { calls.call == nil && agents.activeState == .attention ? .agents : homePage }
+
+    // MARK: focus rounds
+
+    /// The break paused the music, so it plays again after it.
+    @ObservationIgnored private(set) var focusPausedMusic = false
+
+    private func focusPhaseEnded(_ ended: FocusTimer.Phase) {
+        let of = "Round \(focus.round) of \(FocusTimer.rounds)"
+        if ended == .work {
+            if focus.pauseMusic && showsMusic { music.send(.pause); focusPausedMusic = true }
+            show(IslandAlert(kind: .focus, title: "Break time", status: focusPausedMusic ? "Music paused" : "\(of) done",
+                             big: FocusTimer.clock(focus.left()), symbol: "cup.and.saucer.fill"))
+        } else {
+            resumeMusic()
+            show(focus.isOn
+                 ? IslandAlert(kind: .focus, title: "Back to work", status: of, big: FocusTimer.clock(focus.left()), symbol: "timer")
+                 : IslandAlert(kind: .focus, title: "Focus done", status: "\(FocusTimer.rounds) rounds finished", big: "", symbol: "checkmark"))
+        }
+    }
+
+    private func resumeMusic() {
+        if focusPausedMusic && !music.isPlaying { music.send(.play) }
+        focusPausedMusic = false
+    }
+
+    /// Starts over; music that a break paused plays again.
+    func resetFocus() { focus.reset(); resumeMusic() }
+
+    // MARK: the pet's visits
+
+    /// Nothing is on that a visit would break into.
+    var petMayCome: Bool { calls.call == nil && !focus.isOn && !isFullscreen && !isOpen && alert == nil }
+
+    /// Looks whether it is time for the pet to say hi; its card stays as long as its game lasts.
+    func petCheck(now: Date = Date()) {
+        guard pet.duePopUp(now: now, quiet: petMayCome) else { return }
+        show(IslandAlert(kind: .pet, title: pet.displayName, status: "says hi", big: ""), for: pet.startPopUp(now: now))
+    }
+
+    private func sendPetHome() { if alert?.kind == .pet { dismissAlert() } }
 
     /// Presses ⌘V in the app John was in; nil in the self-test and pictures, so nothing is typed anywhere.
     @ObservationIgnored var pressPaste: (() -> Void)?
@@ -197,6 +302,27 @@ final class ShelfModel {
     /// Something shows beside the closed notch: Claude Code activity or music.
     var showsMusic: Bool { music.isPlaying && music.hasTrack }
     var hasBanners: Bool { showsMusic || agents.activeState != nil }
+    /// Small signs beside them: a call and the focus time on the left, memory and the pet on the right.
+    enum Sign: CGFloat, CaseIterable { case call = 62, focus = 40, memory = 48, pet = 28 }   // widths, with room for "1:02:04" and "100%"
+    var signs: [Sign] {
+        Sign.allCases.filter { s in
+            switch s {
+            case .call: calls.call != nil
+            case .focus: focus.isOn
+            case .memory: memory.shows(memorySign)
+            case .pet: pet.animal != nil
+            }
+        }
+    }
+    var leftSigns: [Sign] { signs.filter { $0 == .call || $0 == .focus } }
+    var rightSigns: [Sign] { signs.filter { $0 == .memory || $0 == .pet } }
+    var hasSides: Bool { hasBanners || !signs.isEmpty }
+    static let signGap: CGFloat = 6
+    static func width(_ signs: [Sign]) -> CGFloat { signs.reduce(0) { $0 + $1.rawValue + signGap } }
+    /// Notch style: the room on each side. Both sides are alike, so the island stays centred on the camera.
+    var sideWidth: CGFloat {
+        hasSides ? (hasBanners ? Self.side : 8) + max(Self.width(leftSigns), Self.width(rightSigns)) + Self.flare : 0
+    }
     /// The gear button opens the Settings window (set by the app).
     @ObservationIgnored var openSettings: (() -> Void)?
     /// The shelf's "Open library" button opens the clipboard library window (set by the app).
@@ -208,16 +334,24 @@ final class ShelfModel {
     static let side: CGFloat = 37.5
     static let flare: CGFloat = 4.5
     var collapsedSize: CGSize {
+        if alert?.kind == .pet { return CGSize(width: max(380, geometry.notchWidth + 120), height: (style == .notch ? geometry.notchHeight : 0) + 120) }
         if alert != nil { return style == .floating ? CGSize(width: 380, height: 58) : CGSize(width: max(380, geometry.notchWidth + 120), height: geometry.notchHeight + 54) }
-        if style == .floating { return CGSize(width: hasBanners ? 300 : 150, height: hasBanners ? 36 : 26) }
-        return CGSize(width: geometry.notchWidth + (hasBanners ? 2 * (Self.side + Self.flare) : 0), height: geometry.notchHeight)
+        if style == .floating {
+            let extra = Self.width(signs)
+            // with no song or chat beside it, a call shows its app's name
+            let width = hasBanners ? 300 + extra : max(150, extra + (calls.call != nil ? 130 : 20))
+            return CGSize(width: width, height: hasSides ? 36 : 26)
+        }
+        return CGSize(width: geometry.notchWidth + 2 * sideWidth, height: geometry.notchHeight)
     }
     /// Room above the page: below the camera in the notch style, a margin when floating.
     var topInset: CGFloat { style == .notch ? geometry.notchHeight + 8 : 18 }
     /// Each page is as tall as it needs; the player and a question for John need more than the old 106 pt cards.
     var pageHeight: CGFloat {
         switch page {
-        case .tray: 172
+        case .tray, .memory, .addOns: 172
+        case .call: 146
+        case .focus: 112
         case .agents where agents.question != nil:   // header, question, choices (up to four shown), typed answer, footer
             140 + 44 * CGFloat(min(4, agents.question?.questions.map(\.options.count).max() ?? 2))
         default: 106
@@ -444,6 +578,7 @@ final class ShelfController {
     private func updateFullscreen() {
         guard let s = screen else { return }
         isFullscreen = Self.coversScreen(s.frame.size)
+        model.isFullscreen = isFullscreen
         if isFullscreen { model.close(); panel.orderOut(nil) } else { panel.orderFrontRegardless() }
     }
 
@@ -477,7 +612,7 @@ final class HoverLogic {
         guard armed, openWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.openWork = nil
-            if let m = self?.model, !m.isOpen, m.openMode != .click { m.open(.tray, byHover: true) }
+            if let m = self?.model, !m.isOpen, m.openMode != .click { m.open(m.homePage, byHover: true) }
         }
         openWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + model.hoverDelay, execute: work)

@@ -8,6 +8,8 @@ enum Look {
     static let faint = Color.white.opacity(0.1)
     static let green = Color(red: 0x30 / 255, green: 0xd1 / 255, blue: 0x58 / 255)
     static let orange = Color(red: 246 / 255, green: 93 / 255, blue: 46 / 255)
+    /// Focus and call red (#ff6b5a), from the approved mockup.
+    static let coral = Color(red: 1, green: 0x6b / 255, blue: 0x5a / 255)
     static let blue = Color(red: 36 / 255, green: 169 / 255, blue: 1)
     /// Skylight's warm music bars and question colour (#ff9f43).
     static let amber = Color(red: 1, green: 0x9f / 255, blue: 0x43 / 255)
@@ -51,7 +53,7 @@ struct ShelfView: View {
     var body: some View {
         let size = model.isOpen ? model.openSize : model.collapsedSize
         ZStack(alignment: .top) {
-            if model.isOpen { openContent } else if let a = model.alert { alertContent(a) } else if model.style == .floating { floatingPill } else { closedContent }
+            if model.isOpen { openContent } else if let a = model.alert, a.kind == .pet { petVisit(a) } else if let a = model.alert { alertContent(a) } else if model.style == .floating { floatingPill } else { closedContent }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background { fill }
@@ -71,10 +73,10 @@ struct ShelfView: View {
 
     private var shape: AnyShape {
         if model.style == .floating {
-            return AnyShape(RoundedRectangle(cornerRadius: model.isOpen ? 30 : model.collapsedSize.height / 2, style: .continuous))
+            return AnyShape(RoundedRectangle(cornerRadius: model.isOpen ? 30 : min(30, model.collapsedSize.height / 2), style: .continuous))
         }
-        let closedFlare = model.hasBanners ? ShelfModel.flare : 0
-        return AnyShape(ShelfNotchShape(flare: model.isOpen ? 0 : closedFlare, radius: model.isOpen ? 25 : (model.hasBanners ? 13 : 10)))
+        let closedFlare = model.hasSides ? ShelfModel.flare : 0
+        return AnyShape(ShelfNotchShape(flare: model.isOpen ? 0 : closedFlare, radius: model.isOpen ? 25 : (model.hasSides ? 13 : 10)))
     }
 
     /// The island's look. A closed notch stays plain black so it melts into the camera housing.
@@ -97,6 +99,7 @@ struct ShelfView: View {
     /// Floating style, closed: a pill below the menu bar with the song or Claude's state, as in Skylight.
     private var floatingPill: some View {
         HStack(spacing: 9) {
+            if !model.leftSigns.isEmpty { SignRow(model: model, signs: model.leftSigns) }
             if let state = model.agents.activeState {
                 Starburst(mode: state == .working && !reduceMotion ? .animated : .lit).frame(width: 24, height: 24)
                 Text("Claude").font(.system(size: 13, weight: .semibold)).foregroundStyle(Look.amber)
@@ -109,13 +112,17 @@ struct ShelfView: View {
                 Text(model.music.artist ?? "").font(.system(size: 13)).foregroundStyle(Look.dim).lineLimit(1)
                 Spacer(minLength: 4)
                 PlayingBars(animate: !reduceMotion, color: Look.amber)
+            } else if let call = model.calls.call {
+                Text(call.app).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 4)
             }
+            if !model.rightSigns.isEmpty { SignRow(model: model, signs: model.rightSigns) }
         }
-        .padding(.horizontal, model.hasBanners ? 8 : 0)
+        .padding(.horizontal, model.hasSides ? 8 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture {
-            if model.openMode != .hover { model.open(model.agents.activeState == .attention ? .agents : .tray) }
+            if model.openMode != .hover { model.open(model.clickPage) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -128,19 +135,46 @@ struct ShelfView: View {
         case .battery: ("battery.25percent", Look.orange)
         case .plugged: ("bolt.fill", Look.green)
         case .unplugged: ("battery.100percent", Look.dim)
+        case .device: ("headphones", Look.passGreen)
+        case .focus: ("timer", Look.coral)
+        case .pet: ("pawprint.fill", Look.amber)   // drawn by petVisit
         }
         return HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 16, weight: .bold)).foregroundStyle(tint)
+            Image(systemName: a.symbol ?? symbol).font(.system(size: 16, weight: .bold)).foregroundStyle(tint)
                 .frame(width: 34, height: 34).background(Circle().fill(tint.opacity(0.18)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(a.title).font(Look.title).lineLimit(1)
-                Text(a.status).font(Look.small).foregroundStyle(a.kind == .battery ? tint : Look.dim).lineLimit(1)
+                Text(a.status).font(Look.small).foregroundStyle([.battery, .device, .focus].contains(a.kind) ? tint : Look.dim).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Text(a.big).font(.system(size: 22, weight: .semibold).monospacedDigit())
-                .foregroundStyle(a.kind == .battery || a.kind == .failed ? tint : .white)
+            if [.passed, .failed].contains(a.kind), let animal = model.pet.animal {
+                PetView(animal: animal, scene: a.kind == .passed ? "cheer" : "sulk", animate: !reduceMotion).frame(width: 40, height: 36)
+            }
+            ForEach(a.levels, id: \.label) { LevelRing(level: $0) }
+            if !a.big.isEmpty {
+                Text(a.big).font(.system(size: 22, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(a.kind == .battery || a.kind == .failed ? tint : .white)
+            }
         }
         .padding(.horizontal, 16)
+        .padding(.top, model.style == .notch ? model.geometry.notchHeight : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { model.dismissAlert() }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The pet says hi in a card of its own, playing one of its games. A click sends it home.
+    private func petVisit(_ a: IslandAlert) -> some View {
+        HStack(spacing: 16) {
+            PetView(animal: model.pet.animal ?? "", scene: model.pet.game ?? "awake", animate: !reduceMotion).frame(width: 170, height: 104)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(a.title).font(.system(size: 17, weight: .bold)).lineLimit(1)
+                Text(a.status).font(.system(size: 13)).foregroundStyle(Look.dim)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
         .padding(.top, model.style == .notch ? model.geometry.notchHeight : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -151,13 +185,26 @@ struct ShelfView: View {
     // MARK: closed
 
     /// Beside the notch: Claude Code activity (the starburst and the number working or waiting) wins over music
-    /// (album art and bars). Each sits 11.5 pt in from the outer edge, as in Bartender.
+    /// (album art and bars). Each sits 11.5 pt in from the outer edge, as in Bartender. The small signs sit nearer the
+    /// notch, the pet at the right end.
     private var closedContent: some View {
         HStack(spacing: 0) {
-            if model.hasBanners {
-                leftItem.frame(width: leftSize, height: leftSize).padding(.leading, ShelfModel.flare + (ShelfModel.side - leftSize) / 2)
-                Spacer(minLength: 0)   // the camera notch itself
-                rightItem.frame(width: 14, height: 14).padding(.trailing, ShelfModel.flare + 11.5)
+            if model.hasSides {
+                HStack(spacing: 0) {
+                    if model.hasBanners {
+                        leftItem.frame(width: leftSize, height: leftSize).padding(.horizontal, (ShelfModel.side - leftSize) / 2)
+                    }
+                    SignRow(model: model, signs: model.leftSigns)
+                }
+                .padding(.leading, ShelfModel.flare + (model.hasBanners ? 0 : 8))
+                .frame(width: model.sideWidth, alignment: .leading)
+                Color.clear.frame(width: model.geometry.notchWidth)   // the camera notch itself
+                HStack(spacing: 0) {
+                    if model.hasBanners { rightItem.frame(width: 14, height: 14).padding(.horizontal, 11.5) }
+                    SignRow(model: model, signs: model.rightSigns)
+                }
+                .padding(.trailing, ShelfModel.flare + (model.hasBanners && model.rightSigns.isEmpty ? 0 : 2))
+                .frame(width: model.sideWidth, alignment: .trailing)
             } else {
                 Spacer()
             }
@@ -165,7 +212,7 @@ struct ShelfView: View {
         .frame(height: model.geometry.notchHeight)
         .contentShape(Rectangle())
         .onTapGesture {   // "Hover" in Settings means clicks do not open it
-            if model.openMode != .hover { model.open(model.agents.activeState == .attention ? .agents : .tray) }
+            if model.openMode != .hover { model.open(model.clickPage) }
         }
     }
 
@@ -201,7 +248,7 @@ struct ShelfView: View {
                 .frame(maxWidth: .infinity).frame(height: model.pageHeight, alignment: .top)
                 .padding(.top, model.topInset)
             HStack(spacing: 4) {
-                ForEach(Page.allCases, id: \.self) { p in
+                ForEach(model.pages, id: \.self) { p in
                     RoundButton(symbol: p.symbol, label: p.rawValue, selected: model.page == p) { model.page = p }
                 }
                 Color.clear.contentShape(Rectangle()).onTapGesture { model.close() }   // the empty part of the bar closes the shelf
@@ -250,6 +297,10 @@ struct ShelfView: View {
         case .files: FilesPage(model: model)
         case .clipboard: ClipboardPage(model: model)
         case .agents: AgentsPage(model: model)
+        case .call: CallPage(model: model)
+        case .focus: FocusPage(model: model)
+        case .memory: MemoryPage(memory: model.memory)
+        case .addOns: AddOnsPage(addOns: model.addOns)
         }
     }
 }
@@ -262,6 +313,10 @@ extension Page {
         case .files: "folder.fill"
         case .clipboard: "doc.on.doc.fill"
         case .agents: "sparkle"
+        case .call: "phone.fill"
+        case .focus: "timer"
+        case .memory: "memorychip"
+        case .addOns: "puzzlepiece.extension.fill"
         }
     }
 }

@@ -42,6 +42,8 @@ final class CallWatch {
         self.live = live
         guard live else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.check() }
+        // quitting while muted must not leave the Mac's microphone off
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in self?.update(app: nil) }
     }
 
     func check() { update(app: enabled() ? Self.listeningApp() : nil) }

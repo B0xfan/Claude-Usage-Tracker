@@ -29,6 +29,8 @@ final class SoundOutput {
         }
     }
 
+    var currentDevice: Device? { devices.first { $0.id == current } }
+
     func refresh() {
         guard live else { return }
         current = Self.get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) ?? 0

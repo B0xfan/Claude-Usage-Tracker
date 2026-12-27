@@ -65,19 +65,10 @@ struct TrayPage: View {
     }
 
     private var volume: some View {
-        let sound = model.sound
-        return HStack(spacing: 12) {
-            Image(systemName: "speaker.fill").font(.system(size: 12)).foregroundStyle(Color(white: 0.85)).accessibilityHidden(true)
-            if let v = sound.volume {
-                Slider(value: Binding(get: { Double(v) }, set: { sound.setVolume(Float($0)) }), in: 0...1)
-                    .controlSize(.small).tint(.white)
-                    .accessibilityLabel("Volume")
-            } else {
-                Text("This speaker sets its own volume").font(Look.small).foregroundStyle(Look.dim)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        HStack(spacing: 12) {
+            VolumeSlider(sound: model.sound)
             Button { showSpeakers.toggle() } label: {
-                Image(systemName: sound.devices.first { $0.id == sound.current }?.kind.symbol ?? "hifispeaker.fill")
+                Image(systemName: model.sound.currentDevice?.kind.symbol ?? "hifispeaker.fill")
                     .font(.system(size: 13)).frame(width: 28, height: 28)
                     .background(Circle().fill(Color.white.opacity(showSpeakers ? 0.15 : 0)))
                     .contentShape(Circle())
@@ -92,6 +83,24 @@ struct TrayPage: View {
             .foregroundStyle(.white)
             .accessibilityLabel(label)
             .help(label)
+    }
+}
+
+/// The Mac's volume, on the Music and Call pages.
+struct VolumeSlider: View {
+    let sound: SoundOutput
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill").font(.system(size: 12)).foregroundStyle(Color(white: 0.85)).accessibilityHidden(true)
+            if let v = sound.volume {
+                Slider(value: Binding(get: { Double(v) }, set: { sound.setVolume(Float($0)) }), in: 0...1)
+                    .controlSize(.small).tint(.white)
+                    .accessibilityLabel("Volume")
+            } else {
+                Text("This speaker sets its own volume").font(Look.small).foregroundStyle(Look.dim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 
