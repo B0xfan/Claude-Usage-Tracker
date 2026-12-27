@@ -109,13 +109,11 @@ struct SongProgress: View {
     let music: NowPlaying
     @State private var dragging: Double?
 
-    static func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
-
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { tl in
             let d = music.duration ?? 0, p = dragging ?? music.position(at: tl.date) ?? 0
             HStack(spacing: 10) {
-                Text(Self.clock(p)).frame(width: 36, alignment: .leading)
+                Text(CallWatch.clock(p)).frame(width: d < 3600 ? 36 : 48, alignment: .leading)
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.2))
@@ -128,13 +126,13 @@ struct SongProgress: View {
                         .onEnded { _ in if let t = dragging { music.seek(to: t) }; dragging = nil })
                 }
                 .frame(height: 14)
-                Text(d > 0 ? "-" + Self.clock(max(d - p, 0)) : "").frame(width: 40, alignment: .trailing)
+                Text(d > 0 ? "-" + CallWatch.clock(d - p) : "").frame(width: d < 3600 ? 40 : 52, alignment: .trailing)
             }
             .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(Color(white: 0.7))
             .disabled(d == 0)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Song position")
-            .accessibilityValue(d > 0 ? "\(Self.clock(p)) of \(Self.clock(d))" : "Unknown")
+            .accessibilityValue(d > 0 ? "\(CallWatch.clock(p)) of \(CallWatch.clock(d))" : "Unknown")
         }
     }
 }

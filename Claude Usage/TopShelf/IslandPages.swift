@@ -20,19 +20,22 @@ struct SignRow: View {
         case .call:
             if let call = model.calls.call {
                 TimelineView(.periodic(from: call.since, by: 1)) { tl in
+                    let time = CallWatch.clock(tl.date.timeIntervalSince(call.since))
                     HStack(spacing: 3) {
                         Image(systemName: model.calls.muted ? "mic.slash.fill" : "mic.fill").font(.system(size: 10))
-                        Text(CallWatch.clock(tl.date.timeIntervalSince(call.since)))
+                        Text(time)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("On a call in \(call.app), \(time)")
                 }
                 .foregroundStyle(.red)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("On a call in \(call.app)")
             }
         case .focus:
-            TimelineView(.periodic(from: .now, by: 1)) { tl in Text(FocusTimer.clock(model.focus.left(at: tl.date))) }
-                .foregroundStyle(model.focus.isRunning ? (model.focus.phase == .work ? Look.coral : Look.passGreen) : Look.dim)
-                .accessibilityLabel(model.focus.phase == .work ? "Focus time left" : "Break time left")
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                let time = FocusTimer.clock(model.focus.left(at: tl.date))
+                Text(time).accessibilityLabel("\(model.focus.phase == .work ? "Focus" : "Break") time left, \(time)")
+            }
+            .foregroundStyle(model.focus.isRunning ? (model.focus.phase == .work ? Look.coral : Look.passGreen) : Look.dim)
         case .memory:
             HStack(spacing: 3) {
                 Image(systemName: "memorychip").font(.system(size: 10))
@@ -172,6 +175,7 @@ struct FocusPage: View {
                         .rotationEffect(.degrees(-90))
                     VStack(spacing: 1) {
                         Text(FocusTimer.clock(left)).font(.system(size: 24, weight: .heavy).monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: 84)   // room for "1:30:00" inside the ring
                         Text(focus.phase == .work ? "Work" : "Break").font(Look.small).foregroundStyle(Look.dim)
                     }
                 }
