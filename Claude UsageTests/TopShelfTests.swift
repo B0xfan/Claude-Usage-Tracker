@@ -53,9 +53,11 @@ final class TopShelfTests: XCTestCase {
     func testAgents() { SelfTest.agentsTests() }
     func testListener() { SelfTest.listenerTest() }
     func testCallsAndDevices() { SelfTest.deviceTests() }
+    func testCallMute() { SelfTest.muteTests() }
     func testFocusTimer() { SelfTest.focusTests() }
     func testPet() { SelfTest.petTests() }
     func testAddOns() { SelfTest.addOnTests() }
+    func testAddOnRuns() { SelfTest.addOnRunTests() }
     func testIslandPagesAndSigns() { SelfTest.pagesTests() }
 
     // MARK: starburst (Agent Monitor's agent-pulse)
@@ -157,13 +159,13 @@ enum SelfTest {
 extension SelfTest {
     static func deviceTests() {
         let t = Date(timeIntervalSince1970: 1_800_000_000)
-        let c = CallWatch(live: false)
+        let c = CallWatch(live: false, mic: FakeMics().control)
         var changes: [Bool] = []
         c.onChange = { changes.append($0) }
         c.toggleMute()
         check("calls: no mute without a call", !c.muted)
-        c.update(app: "/Applications/FaceTime.app", now: t)
-        c.update(app: "/Applications/FaceTime.app", now: t.addingTimeInterval(60))
+        c.update(app: "/Applications/FaceTime.app", mics: ["built-in"], now: t)
+        c.update(app: "/Applications/FaceTime.app", mics: ["built-in"], now: t.addingTimeInterval(60))
         check("calls: the call keeps its first time", c.call == CallWatch.Call(app: "FaceTime", path: "/Applications/FaceTime.app", since: t))
         c.toggleMute()
         check("calls: mute", c.muted)
@@ -173,6 +175,10 @@ extension SelfTest {
         check("calls: a helper counts as its app, the system does not count",
               appOf("/Applications/Zoom.app/Contents/Helpers/A.app/Contents/MacOS/A") == "/Applications/Zoom.app"
               && CallWatch.isSystem("/usr/libexec/x") && !CallWatch.isSystem("/System/Applications/FaceTime.app"))
+        check("calls: the system's helpers for FaceTime and Safari count as those apps, Siri's do not",
+              CallWatch.recorder("/usr/libexec/avconferenced") == "/System/Applications/FaceTime.app"
+              && CallWatch.recorder("/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU") == "/Applications/Safari.app"
+              && CallWatch.recorder("/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd") == nil)
 
         let buds = BluetoothWatch.levels(raw: { ["batteryPercentLeft": 82, "batteryPercentRight": 80, "batteryPercentCase": 0, "batteryPercentSingle": 50][$0] })
         check("earbuds: left and right are read, a case that does not say (0) is left out",
@@ -192,6 +198,68 @@ extension SelfTest {
               MemoryWatch.largest([("/A.app", 5), ("/B.app", 7), ("/A.app", 4)], count: 1) == [.init(path: "/A.app", name: "A", bytes: 9)])
     }
 
+    /// Pretend microphones: each one's level, 0 when off. "fixed" can't be muted. No real microphone is touched.
+    @MainActor final class FakeMics {
+        nonisolated deinit {}
+        var levels: [String: Double] = ["built-in": 0.6, "airpods": 0.8, "fixed": 1]
+        var control: MicSwitch {
+            MicSwitch(muted: { self.levels[$0].map { $0 <= 0 } },
+                      mute: { m in
+                          guard m != "fixed", let was = self.levels[m] else { return nil }
+                          self.levels[m] = 0
+                          return was
+                      },
+                      unmute: { m, level in
+                          guard self.levels[m] != nil else { return false }
+                          self.levels[m] = level
+                          return true
+                      })
+        }
+    }
+
+    static func muteTests() {
+        let zoom = "/Applications/zoom.us.app"
+        let f = FakeMics()
+        let c = CallWatch(live: false, mic: f.control)
+        c.look(app: zoom, mics: ["built-in"]); c.toggleMute()
+        let since = c.call?.since
+        for _ in 1..<CallWatch.looksToEnd { c.look(app: nil) }
+        check("mute: a short gap in the recording keeps the call and the mute", c.call != nil && c.muted && f.levels["built-in"] == 0)
+        c.look(app: zoom, mics: ["built-in"])
+        for _ in 1..<CallWatch.looksToEnd { c.look(app: nil) }
+        check("mute: the count starts again after the app is back, and the clock runs on", c.call?.since == since && c.muted)
+        c.look(app: nil)
+        check("mute: several empty looks end the call and give the level back", c.call == nil && !c.muted && f.levels["built-in"] == 0.6)
+
+        c.look(app: zoom, mics: ["built-in"]); c.toggleMute()
+        c.look(app: zoom, mics: ["airpods"])
+        check("mute: a microphone the call moves to is muted too", c.muted && f.levels["airpods"] == 0)
+        c.toggleMute()
+        check("mute: Unmute gives each microphone its own level back", !c.muted && f.levels["built-in"] == 0.6 && f.levels["airpods"] == 0.8)
+        c.toggleMute()
+        f.levels["airpods"] = 0.5
+        c.look(app: zoom, mics: ["airpods"])
+        check("mute: turned on again somewhere else, it shows as on and stays on", !c.muted && f.levels["airpods"] == 0.5)
+        c.update(app: nil)
+
+        c.look(app: zoom, mics: ["built-in", "fixed"]); c.toggleMute()
+        check("mute: one of its microphones can't be muted, so it does not say muted and none is left off", !c.muted && f.levels["built-in"] == 0.6)
+        c.update(app: nil)
+
+        c.look(app: zoom, mics: ["airpods"]); c.toggleMute()
+        f.levels["airpods"] = nil
+        c.update(app: nil)
+        f.levels["airpods"] = 0
+        c.look(app: nil)
+        check("mute: earbuds that were away at the end come back on when they return", (f.levels["airpods"] ?? 0) > 0)
+
+        f.levels["built-in"] = 0.6
+        c.look(app: zoom, mics: ["built-in"]); c.toggleMute()
+        let relaunched = CallWatch(live: false, mic: f.control)   // as after a crash: the first one never ended its call
+        relaunched.look(app: nil)
+        check("mute: a microphone a crash left off is back on at the next launch", f.levels["built-in"] == 0.6)
+    }
+
     static func focusTests() {
         let m = ShelfModel(), f = m.focus
         let t = Date()
@@ -201,6 +269,9 @@ extension SelfTest {
         check("focus: a round runs", f.inWork && f.round == 1 && f.left(at: t) == 1500)
         m.show(IslandAlert(kind: .plugged, title: "Charging", status: "", big: ""))
         check("focus: other alerts stay quiet in a work round", m.alert == nil)
+        m.show(IslandAlert(kind: .battery, title: "Battery low", status: "", big: "5%"))
+        check("focus: a low battery still gets through", m.alert?.kind == .battery)
+        m.dismissAlert()
         f.pause(now: t.addingTimeInterval(300))
         check("focus: paused keeps the time left", f.isOn && !f.isRunning && f.left() == 1200)
         f.start(now: t)
@@ -223,6 +294,28 @@ extension SelfTest {
         f.start(now: t); f.skip(now: t)
         check("focus: the music switch off leaves the music alone", !m.focusPausedMusic)
         m.resetFocus(); m.dismissAlert()
+
+        let commands = Pipe()
+        m.music.input = commands.fileHandleForWriting
+        f.pauseMusic = true
+        f.start(now: t); f.skip(now: t); f.skip(now: t)   // the player has not reported the pause yet
+        check("focus: a break skipped at once plays the music again", !m.focusPausedMusic)
+        f.skip(now: t)
+        m.calls.update(app: "/Applications/FaceTime.app")
+        f.skip(now: t)
+        m.calls.update(app: nil)
+        f.skip(now: t); m.resetFocus()
+        m.music.input = nil
+        try? commands.fileHandleForWriting.close()
+        let sent = String(decoding: commands.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").joined(separator: " ")
+        check("focus: pause and play, pause and no play in a call, pause and play on starting over", sent == "1 0 1 1 0")
+
+        f.start(now: t); f.pause(now: t); f.skip(now: t)
+        check("focus: skipping while paused stays paused", f.phase == .rest && f.isOn && !f.isRunning && f.left() == 300)
+        m.showFocus = false
+        check("focus: taking its page off the island stops the timer", !f.isOn && !m.focusPausedMusic)
+        m.dismissAlert()
+        check("focus: long times show hours", FocusTimer.clock(5400) == "1:30:00" && FocusTimer.clock(59.2) == "1:00")
     }
 
     static func petTests() {
@@ -318,6 +411,46 @@ extension SelfTest {
         list.reload()
         check("add-ons: a changed command turns it off again", !list.anyOn)
         check("add-ons: a program that fails says so", { if case .failure = AddOns.execute(["/usr/bin/false"], in: d, id: "x", settings: "{}", action: nil) { return true }; return false }())
+    }
+
+    static func addOnRunTests() {
+        let d = tempDir(); defer { try? FileManager.default.removeItem(at: d) }
+        func failure(_ command: [String]) -> String? {
+            if case .failure(let e) = AddOns.execute(command, in: d, id: "x", settings: "{}", action: nil) { return e.message }
+            return nil
+        }
+        check("add-ons: stopped after 64 KB", failure(["/usr/bin/yes"]) == "It printed more than 64 KB")
+        let began = Date()
+        let late = failure(["/bin/sh", "-c", "/bin/sleep 40 & echo $! > child; wait"])
+        check("add-ons: stopped after 10 seconds, also when a program it started hangs", late == "It took more than 10 seconds" && Date().timeIntervalSince(began) < 20)
+        let child = (try? String(contentsOf: d.appendingPathComponent("child"), encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        wait(5) { child.map { kill($0, 0) != 0 } ?? true }
+        check("add-ons: and that program is stopped too", child.map { kill($0, 0) != 0 } == true)
+
+        let folder = d.appendingPathComponent("add-ons")
+        addOn(in: folder, "slow", command: ["/bin/sh", "-c", #"echo "run$SKYLIGHT_ACTION" >> runs; sleep 1; [ -n "$SKYLIGHT_ACTION" ] || echo '{"title":"card"}'"#])
+        let list = AddOns(folder: folder, live: false)
+        func runs() -> [String] {
+            ((try? String(contentsOf: folder.appendingPathComponent("slow/runs"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        list.reload()
+        list.enabled = { false }
+        list.setOn(list.list[0], true)
+        wait(1) { !runs().isEmpty }
+        check("add-ons: none runs while its page is hidden", runs().isEmpty)
+        list.enabled = { true }
+        list.run(list.list[0])
+        list.run(list.list[0], action: "go")   // clicked while the first run is on
+        wait(15) { runs().count == 3 }
+        check("add-ons: a click during a run waits for it, and a button that prints nothing brings a fresh card",
+              runs() == ["run", "rungo", "run"] && list.list[0].problem == nil && list.list[0].card?.title == "card")
+
+        let elsewhere = d.appendingPathComponent("elsewhere")
+        addOn(in: elsewhere, "linked", command: ["/usr/bin/true"])
+        try? FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("linked"), withDestinationURL: elsewhere.appendingPathComponent("linked"))
+        list.reload()
+        check("add-ons: a link to a folder is found", list.list.map(\.id) == ["linked", "slow"])
+        wait(2) { false }   // lets the last run finish before its folder goes
     }
 
     static func pagesTests() {
