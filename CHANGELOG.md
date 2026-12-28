@@ -5,6 +5,12 @@ All notable changes to Claude Usage Tracker will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-28
+
+### Fixed
+- The Memory page shows how much memory each app really uses, so the apps no longer add up to more than your Mac has. Web pages count toward the app that opened them.
+- The notch island checks that it is really on screen before it puts itself back.
+
 ## [3.4.0] - 2026-12-27
 
 ### Added
