@@ -5,6 +5,20 @@ All notable changes to Claude Usage Tracker will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-27
+
+### Added
+- The notch island: music player with lyrics, Call, Focus, Memory and Add-ons pages, a pet, battery and build alerts, and answers to Claude's questions from the notch.
+- Clipboard library window, paste on click or Return, and shelf shortcuts you can set in Settings.
+- Screenshots get a readable name, a smaller file and a move off the Desktop.
+- Cleaning Mode, a Keep Awake shortcut and a fixed order for Spaces.
+
+### Changed
+- Settings sidebar regrouped into Shelf, Screenshots, Claude Code, Menu bar, Shortcuts, Keep Awake and Cleaning Mode.
+
+### Fixed
+- The notch island no longer stays hidden until a restart. It comes back within a second once nothing covers the screen.
+
 ## [3.3.0] - 2026-08-29
 
 ### Major Features
