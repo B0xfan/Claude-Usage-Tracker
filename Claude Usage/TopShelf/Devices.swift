@@ -346,15 +346,16 @@ final class MemoryWatch {
         return pages * UInt64(vm_kernel_page_size)
     }
 
-    /// Each readable process's app and the memory it really holds in RAM, so the four apps never add up to more than is used.
+    /// Each readable process's app and the memory it holds in RAM, so the four apps never add up to more than is used.
     /// An app's footprint counts squeezed memory at full size, and most of that may sit on disk; each process instead gets
-    /// its unsqueezed memory plus its fair part of the squeezed store's real size. A helper such as a web page counts as
-    /// the app it works for (Mail, Safari), not as WebKit.
+    /// its unsqueezed memory plus its part of the squeezed store's real size. A system helper such as a web page counts as
+    /// the app it works for (Mail, Safari), not as WebKit; other programs keep their own row.
     static func footprints() -> [(path: String, bytes: UInt64)] {
         var pids = [pid_t](repeating: 0, count: 8192)
         let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
         let list: [(path: String, footprint: UInt64, squeezed: UInt64)] = pids.prefix(max(0, n)).compactMap { pid in
-            guard pid > 0, let path = programPath(responsible(pid)) ?? programPath(pid) else { return nil }
+            guard pid > 0, let own = programPath(pid) else { return nil }
+            let path = own.contains(".xpc/") && !own.contains(".app/") ? programPath(responsible(pid)) ?? own : own
             var info = rusage_info_v2()
             let ok = withUnsafeMutablePointer(to: &info) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
@@ -365,13 +366,14 @@ final class MemoryWatch {
     }
 
     /// Shares the squeezed store's real size among the processes by how much each has squeezed.
+    /// shortcut: system processes can't be read, so their part of the store falls to the readable apps (an upper estimate); fine while the four rows stay below "used".
     static func inRAM(_ list: [(path: String, footprint: UInt64, squeezed: UInt64)], store: UInt64) -> [(path: String, bytes: UInt64)] {
         let squeezed = list.reduce(0.0) { $0 + Double($1.squeezed) }
         let part = squeezed > 0 ? min(1, Double(store) / squeezed) : 0
         return list.map { (path: $0.path, bytes: $0.footprint - $0.squeezed + UInt64(Double($0.squeezed) * part)) }
     }
 
-    /// The process an app helper works for (a web page's app), or the process itself. Private but stable; Activity Monitor's Energy tab groups the same way.
+    /// The process an app helper works for (a web page's app), or the process itself. Private but stable; Activity Monitor's Energy tab groups by it.
     private static let responsibleFor: (@convention(c) (pid_t) -> pid_t)? =
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid").map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
     private static func responsible(_ pid: pid_t) -> pid_t { responsibleFor.map { $0(pid) }.flatMap { $0 > 0 ? $0 : nil } ?? pid }
