@@ -196,6 +196,12 @@ extension SelfTest {
         check("memory sign: shows when the Mac says memory is low, never when switched off", m.shows(.whenLow) && !m.shows(.never))
         check("memory: helpers add to their app, largest first",
               MemoryWatch.largest([("/A.app", 5), ("/B.app", 7), ("/A.app", 4)], count: 1) == [.init(path: "/A.app", name: "A", bytes: 9)])
+        // 30 squeezed in all but the store only takes 6 in RAM: each app keeps its unsqueezed part plus a fifth of its squeezed part.
+        let real = MemoryWatch.inRAM([("/A.app", 25, 20), ("/B.app", 12, 10), ("/C.app", 3, 0)], store: 6)
+        check("memory: each app counts only what it holds in RAM, so they never add up to more than is used",
+              real.map(\.bytes) == [9, 4, 3])
+        check("memory: nothing squeezed leaves the figures as they are",
+              MemoryWatch.inRAM([("/A.app", 8, 0)], store: 5).map(\.bytes) == [8])
     }
 
     /// Pretend microphones: each one's level, 0 when off. "fixed" can't be muted. No real microphone is touched.

@@ -255,7 +255,7 @@ struct MemoryPage: View {
     }
 
     private func share(_ bytes: UInt64) -> Double { memory.total > 0 ? min(1, Double(bytes) / Double(memory.total)) : 0 }
-    /// Used by everything but the apps listed. An app's own figure counts squeezed memory at full size, so this can reach zero.
+    /// Used by everything but the apps listed.
     private var rest: Double { max(0, share(memory.used) - memory.top.reduce(0) { $0 + share($1.bytes) }) }
 
     private func openActivityMonitor() {

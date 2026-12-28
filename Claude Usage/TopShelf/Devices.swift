@@ -346,18 +346,57 @@ final class MemoryWatch {
         return pages * UInt64(vm_kernel_page_size)
     }
 
-    /// Each readable process's app path and memory footprint (other users' processes are skipped).
+    /// Each readable process's app and the memory it really holds in RAM, so the four apps never add up to more than is used.
+    /// An app's footprint counts squeezed memory at full size, and most of that may sit on disk; each process instead gets
+    /// its unsqueezed memory plus its fair part of the squeezed store's real size. A helper such as a web page counts as
+    /// the app it works for (Mail, Safari), not as WebKit.
     static func footprints() -> [(path: String, bytes: UInt64)] {
         var pids = [pid_t](repeating: 0, count: 8192)
         let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
-        return pids.prefix(max(0, n)).compactMap { pid in
-            guard pid > 0, let path = programPath(pid) else { return nil }
+        let list: [(path: String, footprint: UInt64, squeezed: UInt64)] = pids.prefix(max(0, n)).compactMap { pid in
+            guard pid > 0, let path = programPath(responsible(pid)) ?? programPath(pid) else { return nil }
             var info = rusage_info_v2()
             let ok = withUnsafeMutablePointer(to: &info) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
             }
-            return ok == 0 ? (path: appOf(path), bytes: info.ri_phys_footprint) : nil
+            return ok == 0 ? (path: appOf(path), footprint: info.ri_phys_footprint, squeezed: min(squeezedBytes(pid), info.ri_phys_footprint)) : nil
         }
+        return inRAM(list, store: squeezedStoreBytes())
+    }
+
+    /// Shares the squeezed store's real size among the processes by how much each has squeezed.
+    static func inRAM(_ list: [(path: String, footprint: UInt64, squeezed: UInt64)], store: UInt64) -> [(path: String, bytes: UInt64)] {
+        let squeezed = list.reduce(0.0) { $0 + Double($1.squeezed) }
+        let part = squeezed > 0 ? min(1, Double(store) / squeezed) : 0
+        return list.map { (path: $0.path, bytes: $0.footprint - $0.squeezed + UInt64(Double($0.squeezed) * part)) }
+    }
+
+    /// The process an app helper works for (a web page's app), or the process itself. Private but stable; Activity Monitor groups the same way.
+    private static let responsibleFor: (@convention(c) (pid_t) -> pid_t)? =
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid").map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
+    private static func responsible(_ pid: pid_t) -> pid_t { responsibleFor.map { $0(pid) }.flatMap { $0 > 0 ? $0 : nil } ?? pid }
+
+    /// How much of a process's memory is squeezed (counted at full size); 0 when the Mac does not say.
+    private static func squeezedBytes(_ pid: pid_t) -> UInt64 {
+        var task: mach_port_t = 0
+        guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return 0 }
+        defer { mach_port_deallocate(mach_task_self_, task) }
+        var vm = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &vm) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(task, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? vm.compressed : 0
+    }
+
+    /// The RAM the squeezed store takes up.
+    private static func squeezedStoreBytes() -> UInt64 {
+        var vm = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &vm) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? UInt64(vm.compressor_page_count) * UInt64(vm_kernel_page_size) : 0
     }
 
     /// Helpers added to their app, the four largest first.
