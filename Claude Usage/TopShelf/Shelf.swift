@@ -467,7 +467,7 @@ final class ShelfController {
         if let m = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] _ in self?.pointerMovedAnywhere() }) {
             monitors.append(m)
         }
-        coverTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateCovered() }
+        coverTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateCovered(); self?.keepShown() }
         place()
         updateFullscreen()
     }
@@ -582,6 +582,14 @@ final class ShelfController {
         isFullscreen = Self.coversScreen(s.frame.size)
         model.isFullscreen = isFullscreen
         if isFullscreen { model.close(); panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+    }
+
+    /// Safety net: a fullscreen exit that sends no Space or app change, or anything else that takes the island off screen,
+    /// left it gone until a restart (John, 2026-12-27). Recheck every second and put it back.
+    private func keepShown() {
+        guard let s = screen else { return }
+        let covered = Self.coversScreen(s.frame.size)
+        if covered != isFullscreen || (!covered && !panel.isVisible) { updateFullscreen() }
     }
 
     /// True when a normal app window on screen is exactly the screen's size (window bounds need no Screen Recording permission).
