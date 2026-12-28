@@ -589,7 +589,14 @@ final class ShelfController {
     private func keepShown() {
         guard let s = screen else { return }
         let covered = Self.coversScreen(s.frame.size)
-        if covered != isFullscreen || (!covered && !panel.isVisible) { updateFullscreen() }
+        if covered != isFullscreen { updateFullscreen(); return }
+        // ask the window server, not AppKit: the lost island was off screen while the app still thought it was shown
+        if !covered && !Self.isOnScreen(panel.windowNumber) { panel.orderOut(nil); panel.orderFrontRegardless() }
+    }
+
+    static func isOnScreen(_ windowNumber: Int) -> Bool {
+        let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(max(0, windowNumber))) as? [[String: Any]])?.first
+        return info?[kCGWindowIsOnscreen as String] as? Bool ?? false
     }
 
     /// True when a normal app window on screen is exactly the screen's size (window bounds need no Screen Recording permission).
