@@ -371,7 +371,7 @@ final class MemoryWatch {
         return list.map { (path: $0.path, bytes: $0.footprint - $0.squeezed + UInt64(Double($0.squeezed) * part)) }
     }
 
-    /// The process an app helper works for (a web page's app), or the process itself. Private but stable; Activity Monitor groups the same way.
+    /// The process an app helper works for (a web page's app), or the process itself. Private but stable; Activity Monitor's Energy tab groups the same way.
     private static let responsibleFor: (@convention(c) (pid_t) -> pid_t)? =
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid").map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
     private static func responsible(_ pid: pid_t) -> pid_t { responsibleFor.map { $0(pid) }.flatMap { $0 > 0 ? $0 : nil } ?? pid }
